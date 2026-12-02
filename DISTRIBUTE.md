@@ -37,6 +37,11 @@ uv run your-assistant serve          # 默认 http://127.0.0.1:8000
 
 手机访问要显式授权：`uv run your-assistant serve --allow-lan`，并在 macOS 放行本地网络。
 
+### 可选硬件：接入 7.5 寸三色墨水屏
+
+如果你也有同款 7.5 寸 BLOZI 三色墨水屏，配套硬件固件与 BLE 写入驱动在独立仓库 [Hiaa1/screen_play](https://github.com/Hiaa1/screen_play)。  
+克隆配置、多块同款屏按硬件 MAC 区分、以及 `09:00–23:00` 自动整点推送的完整教程见 [docs/EINK_GUIDE.md](docs/EINK_GUIDE.md)。
+
 ### 个人数据默认在哪
 
 都在项目目录里，且已被 `.gitignore` 排除：

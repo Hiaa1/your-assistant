@@ -12,9 +12,10 @@
 - **7 类归档**：论文/导师、活动、宣讲会、论坛、学校公示、广告、其他，可手动改判并学成规则
 - **重要邮件提醒**：论文/导师类立即提醒并反复追问，活动提醒一次，其余不打扰
 - **今日任务**：一行一条，倒计时 25 分钟（可改），归零弹「休息一下」，支持继续正计时
-- **每日复盘**：20:00 汇总当天 pi/codex 会话，提炼纠错规则，写进 `vault/reviews/`
+- **每日复盘**：20:00 汇总当天 pi/codex/agy 会话，提炼纠错规则，写进 `vault/reviews/`
 - **资料索引**：Markdown 笔记 jieba 分词 + SQLite FTS5，回答带 `path:line`
 - **像素风 Web**：Win98 窗口、A4 纸卡片、翻牌时钟、可拖拽排序、像素 emoji
+- **7.5" 三色墨水屏看板**：浮世绘像素风日期/月历/节气/天气/日程/待办与 16 幅每日小画，支持 macOS 日历同步与 `09:00–23:00` 整点无变化自动跳过推屏（接入教程见 [docs/EINK_GUIDE.md](docs/EINK_GUIDE.md)）
 - **本地优先**：所有数据在 `vault/`、`data/`、`memory/`，默认只监听 `127.0.0.1`
 
 ## 截图
@@ -57,7 +58,7 @@ uv run your-assistant serve          # 打开 http://127.0.0.1:8000
 2. **看未读**：邮件卡片只显示今天收到的数量和分类，点开是完整 HTML 正文，内嵌图片直接显示；读过的邮件本地和服务器都会标已读。
 3. **开始干活**：点任务前的闹钟，Today 下面出现紫色焦点卡，两边是随机像素 emoji，倒计时结束弹「休息一下」。
 4. **中午/晚上**：任务累计时间、完成勾选都写进 `vault/tasks/YYYY-MM-DD.md`，第二天 00:05 自动归档到 `vault/tasks/archive/YYYY-MM.md`。
-5. **每天 20:00**：自动读本机和 2404 上的 pi/codex 会话，生成复盘和纠错案例；也可以点「立即总结」手动触发，带阶段进度条。
+5. **每天 20:00**：自动读本机和 2404 上的 pi/codex/agy 会话，生成复盘和纠错案例；也可以点「立即总结」手动触发，带阶段进度条。
 6. **写东西**：`vault/blog/*.md` 放文章，首页会出现博客卡片；草稿先放 `vault/blog/_drafts/`，不进列表。
 
 ## 目录结构
@@ -71,11 +72,18 @@ src/your_assistant/
   tasks.py      今日任务、倒计时、归档
   knowledge.py  Markdown 索引与检索
   review.py     每日复盘
-  agentlog.py   pi/codex 会话解析
+  agentlog.py   pi/codex/agy 会话解析
   blog.py       博客文章
   weather.py    天气（wttr.in，10 分钟缓存）
+  eink.py       7.5" 墨水屏快照、哈希去重与推屏桥接
+  macos_calendar.py  原生 EventKit 读写 macOS 日历与待办同步
+  traffic.py    本机 + 远端 Clash 代理流量汇总
   templates/    Jinja2 模板
   static/       CSS、字体、像素 emoji
+scripts/
+  render_eink_c2.py  7.5" 三色墨水屏浮世绘看板渲染器（调用 screen_play 驱动推屏）
+docs/
+  EINK_GUIDE.md      7.5" 墨水屏接入、多屏区分与整点自动推送教程
 vault/          个人内容：笔记、博客、复盘（不进 Git）
 memory/         纠错案例（不进 Git）
 data/           SQLite、邮件缓存（不进 Git）
@@ -96,6 +104,8 @@ data/           SQLite、邮件缓存（不进 Git）
 | `ASSISTANT_MARK_SEEN_REMOTE` | 读邮件时是否同步服务器已读（写操作） |
 | `ASSISTANT_MAIL_INTERVAL_SECONDS` | 邮件同步间隔，默认 300 |
 | `ASSISTANT_LLM_MODEL` / `ASSISTANT_LLM_API_KEY` | 模型配置，默认复用 pi 的 deepseek |
+| `ASSISTANT_EINK_ENABLED` / `ASSISTANT_EINK_HOURS` | 是否启用墨水屏整点自动推送及触发时段（默认 `9-23`） |
+| `ASSISTANT_EINK_ADDRESS` | 目标墨水屏硬件 MAC（如 `A4:C1:38:11:22:33`），多块同款屏时用于区分 |
 
 ## 开发
 
