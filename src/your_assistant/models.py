@@ -130,8 +130,8 @@ class MailMessage:
 
     @property
     def unread(self) -> bool:
-        """服务器未读，或"同步进来的新邮件"尚未在本界面确认。"""
-        return self.ack_at is None and (self.server_unseen or self.is_new)
+        """服务器未读，且尚未在助手中确认。"""
+        return self.ack_at is None and self.server_unseen
 
 
 @dataclass(frozen=True)
@@ -213,6 +213,20 @@ class SyncResult:
         if not self.ok:
             return f"同步失败：{'；'.join(self.errors) or '未知错误'}"
         return f"扫描 {self.scanned} 封，新增 {self.new} 封"
+
+
+@dataclass(frozen=True)
+class CalendarEvent:
+    """日历日程（来自 macOS Calendar / EventKit）。"""
+
+    title: str
+    start: datetime
+    end: datetime
+    all_day: bool = False
+    location: str = ""
+    calendar: str = ""
+    notes: str = ""
+    id: str = ""
 
 
 @dataclass

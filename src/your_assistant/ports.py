@@ -9,10 +9,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Protocol, runtime_checkable
 
-from .models import DeliveryResult, Draft, Hit, MailMessage, SyncResult, Task
+from .models import CalendarEvent, DeliveryResult, Draft, Hit, MailMessage, SyncResult, Task
 
 
 @runtime_checkable
@@ -108,3 +108,24 @@ class LessonStore(Protocol):
     def append(self, lesson: Any) -> None: ...
 
     def match(self, text: str, limit: int = 5) -> Sequence[Any]: ...
+
+
+@runtime_checkable
+class CalendarStore(Protocol):
+    """日历读写接缝（macOS EventKit 或测试桩）。"""
+
+    def list_events(self, day: date, days: int = 1) -> list[CalendarEvent]: ...
+
+    def upsert_event(
+        self,
+        *,
+        calendar_name: str,
+        title: str,
+        day: date,
+        start_time: str = "",
+        end_time: str = "",
+        all_day: bool = False,
+        location: str = "",
+        notes: str = "",
+        sync_key: str = "",
+    ) -> CalendarEvent: ...

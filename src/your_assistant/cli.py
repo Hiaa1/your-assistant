@@ -413,6 +413,154 @@ def cmd_digest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eink(args: argparse.Namespace) -> int:
+    import subprocess
+    from datetime import date
+
+    from .eink import sync_eink
+
+    settings = load_settings()
+    if args.scan:
+        cli_script = settings.eink_driver_dir / "epd_cli.py"
+        if not settings.eink_python.exists() or not cli_script.exists():
+            print(
+                f"未找到 screen_play 驱动环境（python={settings.eink_python}, cli={cli_script}）",
+                file=sys.stderr,
+            )
+            return 1
+        proc = subprocess.run(
+            [str(settings.eink_python), str(cli_script), "scan"],
+            check=False,
+        )
+        return int(proc.returncode)
+
+    day = date.fromisoformat(args.date) if args.date else None
+    out_path = Path(args.out).expanduser() if args.out else None
+    push = bool(args.push and not args.dry_run)
+
+    result = sync_eink(
+        settings,
+        push=push,
+        force=args.force,
+        out_path=out_path,
+        day=day,
+        include_weather=not args.no_weather,
+        battery_mv=args.battery_mv,
+        address=args.address or None,
+    )
+    if result.skipped:
+        print(f"墨水屏内容无变化（{result.content_hash[:10]}），已跳过推送。")
+        return 0
+    if not result.ok:
+        print(f"墨水屏操作失败：{result.reason}", file=sys.stderr)
+        if result.stderr and result.stderr.strip() != result.reason:
+            print(result.stderr.strip(), file=sys.stderr)
+        return 1
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    action = "已推送到 7.5 寸墨水屏" if result.pushed else "已渲染本地预览"
+    print(f"{action}（hash={result.content_hash[:10]}）→ {result.out_path}")
+    return 0
+
+
+def cmd_cal(args: argparse.Namespace) -> int:
+    import json
+    from datetime import date, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    from .macos_calendar import CalendarError, MacOSCalendarStore, sync_tasks_to_calendar
+
+    settings = load_settings()
+    settings.ensure_dirs()
+    tz = ZoneInfo(settings.timezone)
+    day = date.fromisoformat(args.date) if getattr(args, "date", "") else datetime.now(tz).date()
+
+    try:
+        store = MacOSCalendarStore(settings)
+        if args.cal_cmd == "calendars":
+            cals = store.list_calendars()
+            for item in cals:
+                rw = "可写" if item.get("writable") else "只读"
+                print(f"  - {item.get('title')} （{item.get('source')} · {rw}）")
+            return 0
+
+        if args.cal_cmd == "today":
+            events = store.list_events(day, days=args.days)
+            if args.json:
+                payload = [
+                    {
+                        "id": ev.id,
+                        "calendar": ev.calendar,
+                        "title": ev.title,
+                        "start": ev.start.isoformat(),
+                        "end": ev.end.isoformat(),
+                        "all_day": ev.all_day,
+                        "location": ev.location,
+                    }
+                    for ev in events
+                ]
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 0
+            print(f"{day.isoformat()} 日程（共 {len(events)} 条）：")
+            for ev in events:
+                when = (
+                    "全天"
+                    if ev.all_day
+                    else f"{ev.start.astimezone(tz):%H:%M}-{ev.end.astimezone(tz):%H:%M}"
+                )
+                loc = f" @ {ev.location}" if ev.location else ""
+                print(f"  [{when}] {ev.title}{loc}  ({ev.calendar})")
+            return 0
+
+        if args.cal_cmd == "add":
+            cal_name = args.calendar or settings.calendar_name
+            start_t = args.start.strip()
+            end_t = args.end.strip()
+            all_day = bool(args.all_day or not start_t)
+            if start_t and not end_t:
+                sh, sm = (int(p) for p in start_t.split(":", 1))
+                end_dt = datetime.combine(day, time(sh, sm)) + timedelta(
+                    minutes=max(15, args.minutes)
+                )
+                end_t = f"{end_dt.hour:02d}:{end_dt.minute:02d}"
+            ev = store.upsert_event(
+                calendar_name=cal_name,
+                title=args.title,
+                day=day,
+                start_time=start_t,
+                end_time=end_t,
+                all_day=all_day,
+                location=args.location,
+                notes=args.notes,
+            )
+            when = (
+                "全天"
+                if ev.all_day
+                else f"{ev.start.astimezone(tz):%H:%M}-{ev.end.astimezone(tz):%H:%M}"
+            )
+            print(f"已写入 macOS 日历「{ev.calendar}」：[{when}] {ev.title}")
+            return 0
+
+        if args.cal_cmd == "sync-tasks":
+            res = sync_tasks_to_calendar(
+                settings,
+                day,
+                store=store,
+                calendar_name=args.calendar or settings.calendar_name,
+                dry_run=args.dry_run,
+            )
+            mode = "预览（未写入）" if res.dry_run else f"已同步到「{res.calendar_name}」"
+            print(f"{res.day} 待办同步 — {mode}，共 {len(res.synced)} 条：")
+            for item in res.synced:
+                when = "全天" if item.all_day else f"{item.start_time}-{item.end_time}"
+                print(f"  [{when}] {item.title}")
+            return 0
+    except CalendarError as exc:
+        print(f"macOS 日历错误：{exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
 def _pending(name: str) -> int:
     print(f"`your-assistant {name}` 属于 {PENDING[name]}，尚未实现。")
     return 2
@@ -472,6 +620,52 @@ def build_parser() -> argparse.ArgumentParser:
     digest.add_argument("--no-llm", action="store_true", help="只用确定性摘要")
     digest.add_argument("--show", action="store_true", help="同时打印 Markdown")
     digest.set_defaults(func=cmd_digest)
+
+    eink = sub.add_parser("eink", help="渲染或推送 C2 像素风内容到 7.5 寸墨水屏")
+    eink.add_argument(
+        "--scan", action="store_true", help="扫描附近 7.5 寸墨水屏并列出 MAC/UUID/电量"
+    )
+    eink.add_argument("--dry-run", action="store_true", help="仅渲染本地 PNG 预览，不走 BLE")
+    eink.add_argument("--push", action="store_true", help="通过 BLE 推送到 7.5 寸墨水屏")
+    eink.add_argument("--force", action="store_true", help="忽略内容哈希缓存强制推送")
+    eink.add_argument("--address", default="", help="临时指定目标屏幕 MAC/UUID（覆盖 .env）")
+    eink.add_argument("--date", default="", help="YYYY-MM-DD，默认今天")
+    eink.add_argument("--out", default="", help="输出预览 PNG 路径，默认 data/eink_latest.png")
+    eink.add_argument("--no-weather", action="store_true", help="不请求外部天气接口")
+    eink.add_argument("--battery-mv", type=int, default=None, help="干跑时手动指定电池 mV")
+    eink.set_defaults(func=cmd_eink)
+
+    cal = sub.add_parser("cal", help="读写 macOS 日历并同步今日待办")
+    cal_sub = cal.add_subparsers(dest="cal_cmd", required=True)
+
+    cal_cals = cal_sub.add_parser("calendars", help="列出所有 macOS 日历")
+    cal_cals.set_defaults(func=cmd_cal)
+
+    cal_today = cal_sub.add_parser("today", help="查看今天（或指定日期）的 macOS 日历日程")
+    cal_today.add_argument("--date", default="", help="YYYY-MM-DD，默认今天")
+    cal_today.add_argument("--days", type=int, default=1, help="查询天数，默认 1")
+    cal_today.add_argument("--json", action="store_true", help="输出 JSON")
+    cal_today.set_defaults(func=cmd_cal)
+
+    cal_add = cal_sub.add_parser("add", help="向 macOS 日历写入一条日程")
+    cal_add.add_argument("title", help="日程标题")
+    cal_add.add_argument("--date", default="", help="YYYY-MM-DD，默认今天")
+    cal_add.add_argument("--start", default="", help="开始时间 HH:MM（留空则创建全天事件）")
+    cal_add.add_argument("--end", default="", help="结束时间 HH:MM")
+    cal_add.add_argument("--minutes", type=int, default=60, help="未填 --end 时的默认时长（分钟）")
+    cal_add.add_argument("--all-day", action="store_true", help="强制创建全天事件")
+    cal_add.add_argument("--location", default="", help="地点")
+    cal_add.add_argument("--notes", default="", help="备注")
+    cal_add.add_argument("--calendar", default="", help="目标日历名，默认 ASSISTANT_CALENDAR_NAME")
+    cal_add.set_defaults(func=cmd_cal)
+
+    cal_sync = cal_sub.add_parser("sync-tasks", help="将今日待办幂等写入 macOS 日历")
+    cal_sync.add_argument("--date", default="", help="YYYY-MM-DD，默认今天")
+    cal_sync.add_argument("--calendar", default="", help="目标日历名，默认 ASSISTANT_CALENDAR_NAME")
+    cal_sync.add_argument(
+        "--dry-run", action="store_true", help="仅预览要写入的内容，不实际修改日历"
+    )
+    cal_sync.set_defaults(func=cmd_cal)
 
     demo = sub.add_parser("demo", help="用样例数据跑完整流程")
     demo.set_defaults(func=lambda _args, n="demo": _pending(n))

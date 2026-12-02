@@ -120,6 +120,19 @@ class Settings:
     remote_traffic_db: str = "~/.local/share/clash-traffic/traffic.db"
     traffic_sync_interval_seconds: int = 120
 
+    eink_enabled: bool = False
+    eink_hours: str = "9-23"
+    eink_python: Path = Path("~/fffile/robotics/screen_play/.venv/bin/python").expanduser()
+    eink_driver_dir: Path = Path("~/fffile/robotics/screen_play/host").expanduser()
+    eink_script: Path = PROJECT_ROOT / "scripts" / "render_eink_c2.py"
+    eink_font: Path | None = None
+    eink_address: str = ""
+    eink_rotate: int = 0
+    eink_fast: bool = True
+    eink_mode: int = 0
+
+    calendar_enabled: bool = True
+    calendar_name: str = "Assistant"
 
     host: str = "127.0.0.1"
     port: int = 8000
@@ -251,6 +264,24 @@ def load_settings(env_file: Path | None = None) -> Settings:
             "ASSISTANT_REMOTE_TRAFFIC_DB", "~/.local/share/clash-traffic/traffic.db"
         ),
         traffic_sync_interval_seconds=_int("ASSISTANT_TRAFFIC_SYNC_INTERVAL_SECONDS", 120),
+        eink_enabled=_bool("ASSISTANT_EINK_ENABLED", False),
+        eink_hours=_env("ASSISTANT_EINK_HOURS", "9-23") or "9-23",
+        eink_python=Path(
+            _env("ASSISTANT_EINK_PYTHON", "~/fffile/robotics/screen_play/.venv/bin/python")
+        ).expanduser(),
+        eink_driver_dir=Path(
+            _env("ASSISTANT_EINK_DRIVER_DIR", "~/fffile/robotics/screen_play/host")
+        ).expanduser(),
+        eink_script=_path("ASSISTANT_EINK_SCRIPT", "./scripts/render_eink_c2.py"),
+        eink_font=(
+            Path(_env("ASSISTANT_EINK_FONT")).expanduser() if _env("ASSISTANT_EINK_FONT") else None
+        ),
+        eink_address=_env("ASSISTANT_EINK_ADDRESS"),
+        eink_rotate=_int("ASSISTANT_EINK_ROTATE", 0),
+        eink_fast=_bool("ASSISTANT_EINK_FAST", True),
+        eink_mode=_int("ASSISTANT_EINK_MODE", 0),
+        calendar_enabled=_bool("ASSISTANT_CALENDAR_ENABLED", True),
+        calendar_name=_env("ASSISTANT_CALENDAR_NAME", "Assistant") or "Assistant",
         capabilities=_capabilities(),
     )
     return settings

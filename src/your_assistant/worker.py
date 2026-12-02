@@ -10,6 +10,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from .config import Settings
 from .db import connect, migrate
+from .eink import sync_eink
 from .imap import ImapMailSource
 from .knowledge import KnowledgeIndex
 from .mail import MailRepository, RuleClassifier
@@ -93,6 +94,21 @@ def sync_traffic(settings: Settings) -> None:
         log.info("流量同步完成：%s", ", ".join(settings.remote_traffic_hosts))
 
 
+def sync_eink_screen(settings: Settings) -> None:
+    """整点检查 7.5 寸墨水屏内容：有变化才渲染并通过 BLE 推送，无变化零开销跳过。"""
+    try:
+        result = sync_eink(settings, push=True, force=False)
+    except Exception:  # noqa: BLE001 - 墨水屏异常不能影响主服务
+        log.exception("墨水屏后台同步失败")
+        return
+    if result.skipped:
+        log.info("墨水屏整点检查：内容无变化（%s），跳过推送", result.content_hash[:10])
+    elif result.pushed:
+        log.info("墨水屏整点推送完成（%s）→ %s", result.content_hash[:10], result.out_path)
+    elif not result.ok:
+        log.warning("墨水屏推送失败：%s", result.reason)
+
+
 def build_scheduler(settings: Settings) -> BackgroundScheduler:
     scheduler = BackgroundScheduler(timezone=settings.timezone)
     scheduler.add_job(
@@ -159,4 +175,17 @@ def build_scheduler(settings: Settings) -> BackgroundScheduler:
             coalesce=True,
             next_run_time=datetime.now(ZoneInfo(settings.timezone)),
         )
+    if settings.eink_enabled:
+        scheduler.add_job(
+            sync_eink_screen,
+            "cron",
+            hour=settings.eink_hours,
+            minute=0,
+            args=[settings],
+            id="eink-sync",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=1800,
+        )
+        log.info("已注册墨水屏整点推送任务：hours=%s（仅内容变化时推屏）", settings.eink_hours)
     return scheduler
