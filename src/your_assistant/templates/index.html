@@ -47,6 +47,8 @@
     <div class="review-bar" id="review-bar" hidden><div class="review-fill" id="review-fill"></div></div>
   </div>
 
+  {% include "_traffic_card.html" %}
+
   <div class="widget widget-blog" data-card="blog">
     <span class="widget-label">{{ ui.icon("blog", 13) }} 博客</span>
     {% if latest_post %}
@@ -81,6 +83,16 @@
       <button type="button" class="win-close" data-history-close aria-label="关闭">×</button>
     </div>
     <div class="win-body" id="history-body"></div>
+  </div>
+</div>
+
+<div class="win-modal" id="traffic-modal" hidden>
+  <div class="win-dialog traffic-dialog" role="dialog" aria-modal="true" aria-label="代理流量详情">
+    <div class="win-title">
+      <span>Clash 代理流量汇总</span>
+      <button type="button" class="win-close" data-traffic-close aria-label="关闭">×</button>
+    </div>
+    <div class="win-body" id="traffic-body"></div>
   </div>
 </div>
 
@@ -893,6 +905,96 @@
     timer = setInterval(poll, 1000);
     poll();
   });
+})();
+
+// 今日流量卡片：自动刷新、手动同步 2404、详情弹窗
+(() => {
+  const board = document.getElementById("dashboard");
+  const modal = document.getElementById("traffic-modal");
+  const body = document.getElementById("traffic-body");
+  if (!board) return;
+
+  const replaceCard = (html) => {
+    const card = board.querySelector('[data-card="traffic"]');
+    if (card && html) card.outerHTML = html;
+  };
+
+  const refreshSummary = async () => {
+    try {
+      const response = await fetch("/api/traffic/summary");
+      const data = await response.json();
+      if (data.ok) replaceCard(data.html);
+    } catch (error) {
+      /* 下一轮再试 */
+    }
+  };
+
+  setInterval(refreshSummary, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshSummary();
+  });
+
+  const loadDetail = async (url) => {
+    if (!modal || !body) return;
+    body.innerHTML = '<p class="muted small">加载中…</p>';
+    modal.hidden = false;
+    try {
+      const response = await fetch(url);
+      body.innerHTML = await response.text();
+    } catch (error) {
+      body.innerHTML = '<p class="error">流量详情加载失败。</p>';
+    }
+  };
+
+  board.addEventListener("click", async (event) => {
+    const openLink = event.target.closest("[data-traffic-open]");
+    if (openLink) {
+      event.preventDefault();
+      loadDetail(openLink.getAttribute("href") || "/api/traffic/detail");
+      return;
+    }
+    const btn = event.target.closest("#traffic-refresh");
+    if (!btn) return;
+    btn.disabled = true;
+    const prevText = btn.textContent;
+    btn.textContent = "同步中…";
+    try {
+      const response = await fetch("/api/traffic/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ csrf: btn.dataset.csrf || "" }),
+      });
+      const data = await response.json();
+      if (data.ok) {
+        replaceCard(data.html);
+        return;
+      }
+    } catch (error) {
+      /* 恢复按钮状态 */
+    }
+    btn.disabled = false;
+    btn.textContent = prevText;
+  });
+
+  if (modal && body) {
+    modal.querySelectorAll("[data-traffic-close]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        modal.hidden = true;
+      });
+    });
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal) modal.hidden = true;
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !modal.hidden) modal.hidden = true;
+    });
+    body.addEventListener("click", (event) => {
+      const link = event.target.closest("a[data-traffic-link]");
+      if (!link) return;
+      event.preventDefault();
+      loadDetail(link.getAttribute("href"));
+    });
+  }
 })();
 </script>
 {% endblock %}

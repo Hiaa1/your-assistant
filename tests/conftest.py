@@ -32,7 +32,12 @@ def _isolate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[No
         "ASSISTANT_ALLOW_SEND",
         "ASSISTANT_ALLOW_DELETE",
         "ASSISTANT_REMOTE_AGENT_HOSTS",
+        "ASSISTANT_TRAFFIC_DB",
+        "ASSISTANT_REMOTE_TRAFFIC_HOSTS",
+        "ASSISTANT_REMOTE_TRAFFIC_DB",
+        "ASSISTANT_TRAFFIC_SYNC_INTERVAL_SECONDS",
         "ASSISTANT_CODEX_LOG_ROOT",
+        "ASSISTANT_AGY_LOG_ROOT",
         "ASSISTANT_HOST",
         "ASSISTANT_ALLOW_LAN",
         "ASSISTANT_ACCESS_KEY",
@@ -48,6 +53,8 @@ def _isolate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[No
     monkeypatch.setenv("ASSISTANT_MEMORY_DIR", str(tmp_path / "memory"))
     monkeypatch.setenv("ASSISTANT_AGENT_LOG_ROOT", str(tmp_path / "sessions"))
     monkeypatch.setenv("ASSISTANT_CODEX_LOG_ROOT", str(tmp_path / "codex-sessions"))
+    monkeypatch.setenv("ASSISTANT_AGY_LOG_ROOT", str(tmp_path / "agy-cli"))
+    monkeypatch.setenv("ASSISTANT_TRAFFIC_DB", str(tmp_path / "clash-traffic" / "traffic.db"))
     yield
 
 

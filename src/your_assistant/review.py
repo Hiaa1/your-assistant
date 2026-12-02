@@ -1,4 +1,4 @@
-"""每日复盘：把 pi/codex 会话整理成"今天干了什么 + 我纠正了什么"。
+"""每日复盘：把 pi/codex/agy 会话整理成"今天干了什么 + 我纠正了什么"。
 
 输出两份人可读文件：
 - `vault/reviews/YYYY-MM-DD.md`：当天项目与讨论总结（不入库，私人）
@@ -25,6 +25,12 @@ from .agentlog import (
 )
 from .config import Settings
 from .model import build_llm
+from .traffic import (
+    TrafficReport,
+    has_traffic_sources,
+    load_traffic_report,
+    render_traffic_markdown,
+)
 
 log = logging.getLogger("your-assistant.review")
 MAX_OUTLINE_CHARS = 60_000
@@ -64,6 +70,7 @@ class Digest:
     used_llm: bool = False
     cases_path: Path | None = None
     review_path: Path | None = None
+    traffic: TrafficReport | None = None
 
 
 def _clip(text: str, limit: int) -> str:
@@ -200,6 +207,7 @@ def render(
     *,
     used_llm: bool,
     warnings: list[str],
+    traffic: TrafficReport | None = None,
 ) -> str:
     sources = (
         ", ".join(
@@ -252,6 +260,11 @@ def render(
     if data.get("followups"):
         lines += ["## 待跟进", ""] + [f"- {item}" for item in data["followups"]] + [""]
 
+    if traffic is not None and (
+        traffic.total > 0 or traffic.direct_total > 0 or any(m.available for m in traffic.machines)
+    ):
+        lines += render_traffic_markdown(traffic)
+
     lines += ["## 数据与限制", ""]
     for session in sessions:
         line = (
@@ -301,7 +314,13 @@ def run_digest(settings: Settings, day: date, *, use_llm: bool = True, progress=
     notify = progress or (lambda _step: None)
     notify("读取会话")
     tz = ZoneInfo(settings.timezone)
-    sessions = collect_local(settings.agent_log_root, settings.codex_log_root, day, tz)
+    sessions = collect_local(
+        settings.agent_log_root,
+        settings.codex_log_root,
+        day,
+        tz,
+        agy_root=settings.agy_log_root,
+    )
     warnings: list[str] = []
 
     for host in settings.remote_agent_hosts:
@@ -349,8 +368,28 @@ def run_digest(settings: Settings, day: date, *, use_llm: bool = True, progress=
         else:
             warnings.append("LLM 调用失败，已退回确定性摘要")
 
+    traffic: TrafficReport | None = None
+    if has_traffic_sources(settings):
+        notify("读取流量")
+        traffic = load_traffic_report(
+            settings,
+            day,
+            top_n=5,
+            trend_days=7,
+            refresh_remote=True,
+        )
+        warnings.extend(traffic.warnings)
+
     notify("写入文件")
-    markdown = render(day, data, sessions, detected, used_llm=used_llm, warnings=warnings)
+    markdown = render(
+        day,
+        data,
+        sessions,
+        detected,
+        used_llm=used_llm,
+        warnings=warnings,
+        traffic=traffic,
+    )
     return Digest(
         day=day,
         markdown=markdown,
@@ -358,6 +397,7 @@ def run_digest(settings: Settings, day: date, *, use_llm: bool = True, progress=
         warnings=warnings,
         used_llm=used_llm,
         cases_path=None,
+        traffic=traffic,
     )
 
 

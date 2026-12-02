@@ -122,12 +122,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         detail = str(path) if exists else f"缺失：{path}（M1 会创建）"
         _mark(exists, label, detail, warn_only=True)
 
-    sessions = (
-        sorted(settings.agent_log_root.glob("**/*.jsonl"))
+    from .agentlog import iter_agy_transcripts
+
+    pi_count = (
+        len(list(settings.agent_log_root.glob("**/*.jsonl")))
         if settings.agent_log_root.exists()
-        else []
+        else 0
     )
-    _mark(bool(sessions), "历史 agent 会话", f"{len(sessions)} 个 JSONL")
+    codex_count = (
+        len(list(settings.codex_log_root.glob("**/*.jsonl")))
+        if settings.codex_log_root.exists()
+        else 0
+    )
+    agy_count = len(iter_agy_transcripts(settings.agy_log_root))
+    _mark(
+        bool(pi_count + codex_count + agy_count),
+        "历史 agent 会话",
+        f"pi {pi_count} / codex {codex_count} / agy {agy_count}",
+    )
 
     print("\n外部连接")
     mail_ok = settings.mail_configured
@@ -455,7 +467,7 @@ def build_parser() -> argparse.ArgumentParser:
     remind.add_argument("--limit", type=int, default=20)
     remind.set_defaults(func=cmd_remind)
 
-    digest = sub.add_parser("digest", help="生成每日复盘（pi + codex 会话）")
+    digest = sub.add_parser("digest", help="生成每日复盘（pi + codex + agy 会话）")
     digest.add_argument("--date", default="", help="YYYY-MM-DD，默认今天")
     digest.add_argument("--no-llm", action="store_true", help="只用确定性摘要")
     digest.add_argument("--show", action="store_true", help="同时打印 Markdown")

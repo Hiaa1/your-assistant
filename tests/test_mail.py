@@ -196,6 +196,7 @@ def test_new_mail_after_backfill_is_unread_and_threaded(mail_env):
             references="<root@x>",
             sender="advisor@shanghaitech.edu.cn",
         ),
+        unseen=True,
     )
     result = source.sync()
     assert result.new == 1
@@ -206,10 +207,55 @@ def test_new_mail_after_backfill_is_unread_and_threaded(mail_env):
     assert [message.message_id for message in thread] == ["root@x", "reply@x"]
 
 
+def test_sync_reconciles_read_status_of_cached_mail(mail_env):
+    settings, repo, classifier, _ = mail_env
+    fake = FakeImap()
+    old = raw_mail(message_id="<old@x>")
+    new = raw_mail(message_id="<new@x>")
+    fake.add(10, old, unseen=True)
+    source = ImapMailSource(settings, repo, classifier, connector=lambda: fake)
+    assert source.sync().ok
+    fake.add(20, new, unseen=True)
+    assert source.sync().ok
+    assert repo.counts()["unread"] == 2
+
+    fake.add(10, old)
+    fake.add(20, new)
+    fake.calls.clear()
+    assert source.sync().ok
+    assert repo.counts()["unread"] == 0
+    assert not repo.list_unread()
+    assert not repo.list_filtered(unread_only=True)
+    assert all(not message.unread for message in repo.list_recent())
+    assert not any(call[:2] == ("uid", "fetch") for call in fake.calls)
+    assert not fake.write_calls
+
+    fake.add(10, old, unseen=True)
+    assert source.sync().ok
+    assert [message.message_id for message in repo.list_unread()] == ["old@x"]
+
+
+def test_failed_unseen_search_preserves_cached_unread_status(mail_env, monkeypatch):
+    settings, repo, classifier, _ = mail_env
+    fake = FakeImap()
+    fake.add(10, raw_mail(), unseen=True)
+    source = ImapMailSource(settings, repo, classifier, connector=lambda: fake)
+    assert source.sync().ok
+
+    search = fake._search
+    monkeypatch.setattr(
+        fake,
+        "_search",
+        lambda criterion: ("NO", [b""]) if criterion == "UNSEEN" else search(criterion),
+    )
+    assert not source.sync().ok
+    assert repo.counts()["unread"] == 1
+
+
 def test_uidvalidity_reset_does_not_duplicate_or_lose_mail(mail_env):
     settings, repo, classifier, _ = mail_env
     fake = FakeImap()
-    fake.add(10, raw_mail(message_id="<m1@x>", subject="旧邮件一"))
+    fake.add(10, raw_mail(message_id="<m1@x>", subject="旧邮件一"), unseen=True)
     fake.add(11, raw_mail(message_id="<m2@x>", subject="旧邮件二"))
     source = ImapMailSource(settings, repo, classifier, connector=lambda: fake)
     assert source.sync().new == 2
@@ -226,6 +272,9 @@ def test_uidvalidity_reset_does_not_duplicate_or_lose_mail(mail_env):
     assert result.new == 1, "只应插入新邮件"
     assert len(repo.list_recent()) == 3
     assert len({message.message_id for message in repo.list_recent()}) == 3
+    assert [message.message_id for message in repo.list_unread()] == ["m3@x"]
+    first = next(message for message in repo.list_recent() if message.message_id == "m1@x")
+    assert (first.uidvalidity, first.uid) == (9, 100)
 
 
 def test_sync_failure_is_visible_for_status_page(mail_env):
@@ -389,6 +438,7 @@ def test_ack_is_local_only(mail_env):
     message = repo.list_unread()[0]
     assert message.id is not None
     repo.ack(message.id)
+    assert source.sync().ok
     assert repo.list_unread() == []
     assert fake.write_calls == []
 
@@ -433,7 +483,11 @@ def test_repository_marks_only_new_arrivals_after_backfill(mail_env):
     assert repo.list_unread() == []
     fake.add(11, raw_mail(message_id="<m2@x>", subject="新到邮件"))
     source.sync()
-    assert len(repo.list_unread()) == 1
+    assert {message.message_id: message.is_new for message in repo.list_recent()} == {
+        "m1@x": False,
+        "m2@x": True,
+    }
+    assert repo.list_unread() == []
 
 
 def test_old_dates_do_not_break_threads(mail_env):

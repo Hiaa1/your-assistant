@@ -15,6 +15,7 @@ from .knowledge import KnowledgeIndex
 from .mail import MailRepository, RuleClassifier
 from .reminders import tick as reminder_tick
 from .tasks import archive_day
+from .traffic import sync_all_remote_traffic
 
 log = logging.getLogger("your-assistant.worker")
 
@@ -81,6 +82,17 @@ def archive_tasks(settings: Settings) -> None:
         log.info("任务归档：%s", path)
 
 
+def sync_traffic(settings: Settings) -> None:
+    """定期拉取远端主机的 Clash 代理流量缓存，不阻塞 Web 请求。"""
+    if not settings.remote_traffic_hosts:
+        return
+    warnings = sync_all_remote_traffic(settings)
+    if warnings:
+        log.warning("流量同步警告：%s", "；".join(warnings))
+    else:
+        log.info("流量同步完成：%s", ", ".join(settings.remote_traffic_hosts))
+
+
 def build_scheduler(settings: Settings) -> BackgroundScheduler:
     scheduler = BackgroundScheduler(timezone=settings.timezone)
     scheduler.add_job(
@@ -136,4 +148,15 @@ def build_scheduler(settings: Settings) -> BackgroundScheduler:
         coalesce=True,
         next_run_time=datetime.now(ZoneInfo(settings.timezone)),
     )
+    if settings.remote_traffic_hosts:
+        scheduler.add_job(
+            sync_traffic,
+            "interval",
+            seconds=max(60, settings.traffic_sync_interval_seconds),
+            args=[settings],
+            id="traffic-sync",
+            max_instances=1,
+            coalesce=True,
+            next_run_time=datetime.now(ZoneInfo(settings.timezone)),
+        )
     return scheduler

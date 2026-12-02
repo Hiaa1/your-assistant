@@ -112,8 +112,14 @@ class Settings:
     memory_dir: Path
     agent_log_root: Path
     codex_log_root: Path
+    agy_log_root: Path
     index_roots: tuple[Path, ...] = ()
     remote_agent_hosts: tuple[str, ...] = ()
+    traffic_db_path: Path = Path("~/.local/share/clash-traffic/traffic.db").expanduser()
+    remote_traffic_hosts: tuple[str, ...] = ()
+    remote_traffic_db: str = "~/.local/share/clash-traffic/traffic.db"
+    traffic_sync_interval_seconds: int = 120
+
 
     host: str = "127.0.0.1"
     port: int = 8000
@@ -185,6 +191,17 @@ def load_settings(env_file: Path | None = None) -> Settings:
 
     vault_dir = _path("ASSISTANT_VAULT_DIR", "./vault")
     password = _env("ASSISTANT_PASSWORD")
+    remote_agent_hosts = tuple(
+        host.strip() for host in _env("ASSISTANT_REMOTE_AGENT_HOSTS").split(",") if host.strip()
+    )
+    if "ASSISTANT_REMOTE_TRAFFIC_HOSTS" in os.environ:
+        remote_traffic_hosts = tuple(
+            host.strip()
+            for host in _env("ASSISTANT_REMOTE_TRAFFIC_HOSTS").split(",")
+            if host.strip()
+        )
+    else:
+        remote_traffic_hosts = remote_agent_hosts
 
     settings = Settings(
         root=PROJECT_ROOT,
@@ -196,6 +213,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         memory_dir=_path("ASSISTANT_MEMORY_DIR", "./memory"),
         agent_log_root=Path(_env("ASSISTANT_AGENT_LOG_ROOT", "~/.pi/agent/sessions")).expanduser(),
         codex_log_root=Path(_env("ASSISTANT_CODEX_LOG_ROOT", "~/.codex/sessions")).expanduser(),
+        agy_log_root=Path(_env("ASSISTANT_AGY_LOG_ROOT", "~/.gemini/antigravity-cli")).expanduser(),
         host=_env("ASSISTANT_HOST", "127.0.0.1"),
         allow_lan=_bool("ASSISTANT_ALLOW_LAN"),
         port=_int("ASSISTANT_PORT", 8000),
@@ -224,9 +242,15 @@ def load_settings(env_file: Path | None = None) -> Settings:
         timezone=_env("ASSISTANT_TIMEZONE", "Asia/Shanghai"),
         daily_review_at=_env("ASSISTANT_DAILY_REVIEW_AT", "20:00"),
         index_roots=_paths("ASSISTANT_INDEX_DIRS", (str(vault_dir),)),
-        remote_agent_hosts=tuple(
-            host.strip() for host in _env("ASSISTANT_REMOTE_AGENT_HOSTS").split(",") if host.strip()
+        remote_agent_hosts=remote_agent_hosts,
+        traffic_db_path=Path(
+            _env("ASSISTANT_TRAFFIC_DB", "~/.local/share/clash-traffic/traffic.db")
+        ).expanduser(),
+        remote_traffic_hosts=remote_traffic_hosts,
+        remote_traffic_db=_env(
+            "ASSISTANT_REMOTE_TRAFFIC_DB", "~/.local/share/clash-traffic/traffic.db"
         ),
+        traffic_sync_interval_seconds=_int("ASSISTANT_TRAFFIC_SYNC_INTERVAL_SECONDS", 120),
         capabilities=_capabilities(),
     )
     return settings

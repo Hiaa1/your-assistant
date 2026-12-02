@@ -1,0 +1,130 @@
+<div class="history-nav">
+  <a href="/api/traffic/detail?date={{ prev_day }}" data-traffic-link>← {{ prev_day }}</a>
+  <strong>{{ day_iso }} 代理流量</strong>
+  {% if is_today %}
+  <span class="muted">今天</span>
+  {% else %}
+  <a href="/api/traffic/detail?date={{ next_day }}" data-traffic-link>{{ next_day }} →</a>
+  {% endif %}
+</div>
+
+<div class="traffic-summary-grid">
+  <div class="card inset traffic-stat">
+    <span class="muted small">代理总计</span>
+    <strong>{{ traffic.total|bytes }}</strong>
+  </div>
+  <div class="card inset traffic-stat">
+    <span class="muted small">上传 / 下载</span>
+    <strong>↑ {{ traffic.upload|bytes }} / ↓ {{ traffic.download|bytes }}</strong>
+  </div>
+  <div class="card inset traffic-stat">
+    <span class="muted small">已剔除直连</span>
+    <strong>{{ traffic.direct_total|bytes }}</strong>
+  </div>
+</div>
+
+{% if traffic.warnings %}
+<div class="traffic-warn">
+  {% for warn in traffic.warnings %}
+  <div>⚠ {{ warn }}</div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<h3 class="traffic-sec-title">分机汇总</h3>
+<table class="traffic-table">
+  <thead>
+    <tr>
+      <th>设备</th>
+      <th>上传</th>
+      <th>下载</th>
+      <th>合计</th>
+      <th>占比</th>
+      <th>状态</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for machine in traffic.machines %}
+    <tr>
+      <td>{{ machine.label }}</td>
+      <td>{{ machine.upload|bytes }}</td>
+      <td>{{ machine.download|bytes }}</td>
+      <td><strong>{{ machine.total|bytes }}</strong></td>
+      <td>{{ "%.1f"|format(machine.pct) }}%</td>
+      <td>
+        {% if machine.stale %}
+        <span class="traffic-badge warn" title="{{ machine.error }}">缓存 {{ machine.synced_at[11:16] }}</span>
+        {% elif machine.available %}
+        <span class="traffic-badge ok">正常{% if machine.synced_at %} {{ machine.synced_at[11:16] }}{% endif %}</span>
+        {% else %}
+        <span class="traffic-badge off" title="{{ machine.error }}">离线</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+{% macro breakdown_table(title, items) -%}
+<h3 class="traffic-sec-title">{{ title }}</h3>
+{% if items %}
+<table class="traffic-table">
+  <thead>
+    <tr>
+      <th>名称</th>
+      <th>上传</th>
+      <th>下载</th>
+      <th>合计</th>
+      <th>占比</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in items %}
+    <tr>
+      <td class="traffic-cell-name" title="{{ item.name }}">{{ item.name }}</td>
+      <td>{{ item.upload|bytes }}</td>
+      <td>{{ item.download|bytes }}</td>
+      <td><strong>{{ item.total|bytes }}</strong></td>
+      <td>{{ "%.1f"|format(item.pct) }}%</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted small">（无记录）</p>
+{% endif %}
+{%- endmacro %}
+
+{{ breakdown_table("Top 10 进程", traffic.top_processes) }}
+{{ breakdown_table("Top 10 域名/目标", traffic.top_hosts) }}
+{{ breakdown_table("Top 10 出站节点", traffic.top_nodes) }}
+
+<h3 class="traffic-sec-title">最近 7 天趋势</h3>
+<table class="traffic-table">
+  <thead>
+    <tr>
+      <th>日期</th>
+      <th>趋势</th>
+      <th>合计</th>
+      <th>明细</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for pt in traffic.trend_7d %}
+    {% set width_pct = (pt.total * 100.0 / max_trend_total) if max_trend_total > 0 else 0 %}
+    <tr>
+      <td>{{ pt.day[5:] }}</td>
+      <td class="traffic-bar-cell">
+        <div class="traffic-bar-track"><div class="traffic-bar-fill" style="width: {{ '%.1f'|format(width_pct) }}%"></div></div>
+      </td>
+      <td><strong>{{ pt.total|bytes }}</strong></td>
+      <td class="small muted">
+        {% for machine in traffic.machines %}
+          {% set m_val = pt.by_machine.get(machine.name, 0) %}
+          {% if not loop.first %} · {% endif %}{{ machine.label }} {{ m_val|bytes }}
+        {% endfor %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>

@@ -273,3 +273,60 @@ def test_manifest_for_mobile(web):
     payload = client.get("/manifest.webmanifest").json()
     assert payload["start_url"] == "/"
     assert payload["display"] == "standalone"
+
+
+def test_dashboard_and_traffic_endpoints(web, monkeypatch):
+    import sqlite3
+    from zoneinfo import ZoneInfo
+
+    client, settings = web
+    today_iso = datetime.now(ZoneInfo(settings.timezone)).date().isoformat()
+    settings.traffic_db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(settings.traffic_db_path)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS traffic_daily ("
+        "day TEXT NOT NULL, is_proxied INTEGER NOT NULL, process TEXT NOT NULL, "
+        "host TEXT NOT NULL, proxy_node TEXT NOT NULL, rule_group TEXT NOT NULL, "
+        "upload_bytes INTEGER NOT NULL DEFAULT 0, download_bytes INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (day, is_proxied, process, host, proxy_node, rule_group))"
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO traffic_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (today_iso, 1, "agy", "aicode.googleapis.com", "🇺🇸 美国 03", "AI", 1024, 2048),
+    )
+    conn.commit()
+    conn.close()
+
+    login(client)
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "今日流量" in home.text
+    assert "3.00 KB" in home.text
+
+    summary = client.get("/api/traffic/summary")
+    assert summary.status_code == 200
+    payload = summary.json()
+    assert payload["ok"] is True
+    assert payload["total_bytes"] == 3072
+    assert "aicode.googleapis.com" not in payload["html"]  # 卡片只列 Top 进程
+    assert "agy" in payload["html"]
+
+    detail_html = client.get("/api/traffic/detail")
+    assert detail_html.status_code == 200
+    assert "Top 10 进程" in detail_html.text
+    assert "aicode.googleapis.com" in detail_html.text
+    assert "最近 7 天趋势" in detail_html.text
+
+    detail_json = client.get("/api/traffic/detail", params={"format": "json"}).json()
+    assert detail_json["ok"] is True
+    assert detail_json["total_bytes"] == 3072
+
+    bad_refresh = client.post("/api/traffic/refresh", data={}, follow_redirects=False)
+    assert bad_refresh.status_code == 400
+
+    monkeypatch.setattr("your_assistant.web.sync_all_remote_traffic", lambda _s: [])
+    ok_refresh = client.post(
+        "/api/traffic/refresh", data={"csrf": csrf_of(client)}, follow_redirects=False
+    )
+    assert ok_refresh.status_code == 200
+    assert ok_refresh.json()["ok"] is True

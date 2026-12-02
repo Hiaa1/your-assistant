@@ -67,3 +67,14 @@ def test_relative_paths_resolve_under_project_root(monkeypatch):
     settings = load_settings(env_file=Path("/nonexistent/.env"))
     assert settings.data_dir.is_absolute()
     assert settings.data_dir.name == "tmp-data"
+
+
+def test_agy_log_root_defaults_to_antigravity_cli(monkeypatch, tmp_path):
+    monkeypatch.delenv("ASSISTANT_AGY_LOG_ROOT", raising=False)
+    settings = load_settings(env_file=Path("/nonexistent/.env"))
+    assert settings.agy_log_root == Path("~/.gemini/antigravity-cli").expanduser()
+
+    custom = tmp_path / "custom-agy"
+    monkeypatch.setenv("ASSISTANT_AGY_LOG_ROOT", str(custom))
+    overridden = load_settings(env_file=Path("/nonexistent/.env"))
+    assert overridden.agy_log_root == custom

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import random
 import re
@@ -70,6 +71,7 @@ from .tasks import (
 from .tasks import (
     toggle as task_toggle,
 )
+from .traffic import fmt_bytes, load_traffic_report, sync_all_remote_traffic
 from .weather import fetch_weather
 
 FESTIVALS = {
@@ -266,6 +268,7 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
     templates.env.filters["dt"] = _fmt_dt
     templates.env.filters["dpath"] = display_path
     templates.env.filters["dur"] = _fmt_duration
+    templates.env.filters["bytes"] = fmt_bytes
     templates.env.globals["asset_version"] = _asset_version()
     templates.env.globals["importance_labels"] = IMPORTANCE_LABELS
     templates.env.globals["category_labels"] = CATEGORY_LABELS
@@ -460,6 +463,13 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
         tasks, task_text = _task_state()
         running_task = next((view for view in tasks if view["running"]), None)
         focus_html = _focus_html(running_task)
+        traffic = load_traffic_report(
+            settings,
+            date.fromisoformat(today_iso),
+            top_n=5,
+            trend_days=7,
+            refresh_remote=False,
+        )
         connection = open_conn()
         try:
             repo = mail_repo(connection)
@@ -510,6 +520,7 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
                 tasks=tasks,
                 task_text=task_text,
                 focus_html=focus_html,
+                traffic=traffic,
             ),
         )
 
@@ -1129,6 +1140,108 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
             counts=counts,
         )
         return JSONResponse({"ok": True, "html": html})
+
+    @app.get("/api/traffic/summary")
+    async def traffic_summary(request: Request) -> JSONResponse:
+        session = require_session(request)
+        today_iso, _ = _today_label(settings)
+        traffic = load_traffic_report(
+            settings,
+            date.fromisoformat(today_iso),
+            top_n=5,
+            trend_days=7,
+            refresh_remote=False,
+        )
+        html = templates.get_template("_traffic_card.html").render(
+            traffic=traffic, csrf=session.get("csrf", "")
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "html": html,
+                "total_bytes": traffic.total,
+                "upload_bytes": traffic.upload,
+                "download_bytes": traffic.download,
+                "warnings": traffic.warnings,
+            }
+        )
+
+    @app.post("/api/traffic/refresh")
+    async def traffic_refresh(request: Request) -> JSONResponse:
+        await require_csrf(request)
+        session = session_of(request) or {}
+        await asyncio.to_thread(sync_all_remote_traffic, settings)
+        today_iso, _ = _today_label(settings)
+        traffic = load_traffic_report(
+            settings,
+            date.fromisoformat(today_iso),
+            top_n=5,
+            trend_days=7,
+            refresh_remote=False,
+        )
+        html = templates.get_template("_traffic_card.html").render(
+            traffic=traffic, csrf=session.get("csrf", "")
+        )
+        return JSONResponse({"ok": True, "html": html, "warnings": traffic.warnings})
+
+    @app.get("/api/traffic/detail")
+    async def traffic_detail(request: Request) -> Any:
+        require_session(request)
+        today_iso, _ = _today_label(settings)
+        today_date = date.fromisoformat(today_iso)
+        raw = request.query_params.get("date", "").strip() or today_iso
+        try:
+            day = date.fromisoformat(raw)
+        except ValueError:
+            day = today_date
+        traffic = load_traffic_report(
+            settings,
+            day,
+            top_n=10,
+            trend_days=7,
+            refresh_remote=False,
+        )
+        if request.query_params.get("format") == "json":
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "day": day.isoformat(),
+                    "total_bytes": traffic.total,
+                    "upload_bytes": traffic.upload,
+                    "download_bytes": traffic.download,
+                    "direct_bytes": traffic.direct_total,
+                    "warnings": traffic.warnings,
+                    "machines": [
+                        {
+                            "name": m.name,
+                            "label": m.label,
+                            "total_bytes": m.total,
+                            "upload_bytes": m.upload,
+                            "download_bytes": m.download,
+                            "pct": m.pct,
+                            "available": m.available,
+                            "stale": m.stale,
+                            "synced_at": m.synced_at,
+                            "error": m.error,
+                        }
+                        for m in traffic.machines
+                    ],
+                    "top_processes": [item.__dict__ for item in traffic.top_processes],
+                    "top_hosts": [item.__dict__ for item in traffic.top_hosts],
+                    "top_nodes": [item.__dict__ for item in traffic.top_nodes],
+                    "trend_7d": [pt.__dict__ for pt in traffic.trend_7d],
+                }
+            )
+        max_trend_total = max((pt.total for pt in traffic.trend_7d), default=0)
+        html = templates.get_template("_traffic_detail.html").render(
+            traffic=traffic,
+            day_iso=day.isoformat(),
+            prev_day=(day - timedelta(days=1)).isoformat(),
+            next_day=(day + timedelta(days=1)).isoformat(),
+            is_today=(day == today_date),
+            max_trend_total=max_trend_total,
+        )
+        return HTMLResponse(html)
 
     @app.get("/api/greeting")
     async def greeting_api(request: Request) -> JSONResponse:

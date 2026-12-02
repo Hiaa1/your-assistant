@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tarfile
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from your_assistant.agentlog import (
     collect_local,
     corrections,
     fetch_remote_sessions,
+    parse_agy_session,
     parse_codex_session,
     parse_pi_session,
 )
@@ -363,3 +365,324 @@ def test_remote_failure_becomes_warning(logs, settings, monkeypatch, tmp_path):
     digest = run_digest(settings, logs, use_llm=False)
     assert any("2404" in warning for warning in digest.warnings)
     assert "2404" in digest.markdown
+
+
+def write_agy(
+    agy_root: Path,
+    cid: str,
+    day: date,
+    *,
+    cwd: str = "/Users/me/personal_agent",
+    internal: bool = False,
+    meta_source: str = "json",
+    old_day: date | None = None,
+) -> Path:
+    logs_dir = agy_root / "brain" / cid / ".system_generated" / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    transcript = logs_dir / "transcript.jsonl"
+
+    def _utc(d: date, hour: int, minute: int = 0) -> str:
+        return (
+            datetime.combine(d, time(hour, minute), tzinfo=TZ)
+            .astimezone(UTC)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+
+    events: list[dict] = []
+    if old_day is not None:
+        events += [
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": _utc(old_day, 23, 5),
+                "content": (
+                    "<USER_REQUEST>\n昨天的旧问题\n</USER_REQUEST>\n"
+                    "<ADDITIONAL_METADATA>\n"
+                    "The current local time is: yesterday.\n"
+                    "</ADDITIONAL_METADATA>"
+                ),
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": _utc(old_day, 23, 6),
+                "thinking": "old private thought",
+                "tool_calls": [{"name": "old_tool", "args": {}}],
+                "content": "昨天的旧回复",
+            },
+        ]
+
+    events += [
+        {
+            "step_index": 2,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": _utc(day, 10, 35),
+            "content": (
+                "<USER_REQUEST>\n把 agy 会话纳入今日总结\n</USER_REQUEST>\n"
+                "<ADDITIONAL_METADATA>\nThe current local time is: today.\n</ADDITIONAL_METADATA>\n"
+                "<USER_SETTINGS_CHANGE>\nModel changed.\n</USER_SETTINGS_CHANGE>"
+            ),
+        },
+        {
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": _utc(day, 10, 36),
+            "thinking": "should not leak into summary",
+            "tool_calls": [{"name": "read_file", "args": {"Path": "review.py"}}],
+        },
+        {
+            "step_index": 4,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "created_at": _utc(day, 10, 36),
+            "content": "tool output noise",
+        },
+        {
+            "step_index": 5,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "created_at": _utc(day, 10, 36),
+            "content": "system reminder noise",
+        },
+        {
+            "step_index": 6,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": _utc(day, 10, 37),
+            "thinking": "more private thinking",
+            "tool_calls": [{"name": "edit_file", "args": {}}],
+            "content": "我只改了 pi 的配置路径。",
+        },
+        {
+            "step_index": 7,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": _utc(day, 10, 38),
+            "content": (
+                "<USER_REQUEST>\n不对，也要改成读取 agy 的 transcript.jsonl\n</USER_REQUEST>"
+            ),
+        },
+    ]
+    body = "\n".join(json.dumps(item, ensure_ascii=False) for item in events)
+    transcript.write_text(body, encoding="utf-8")
+    # 写入 transcript_full 和 chunks，确认不会被重复计入
+    (logs_dir / "transcript_full.jsonl").write_text(body, encoding="utf-8")
+    chunk_dir = logs_dir / "chunks" / "transcript"
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    (chunk_dir / "00000000.jsonl").write_text(body, encoding="utf-8")
+
+    if meta_source == "json":
+        cache_dir = agy_root / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        meta_file = cache_dir / "conversation_metadata.json"
+        existing = (
+            json.loads(meta_file.read_text(encoding="utf-8"))
+            if meta_file.exists()
+            else {"conversations": {}}
+        )
+        existing["conversations"][cid] = {
+            "summary": {"ID": cid, "WorkspaceURIs": [f"file://{cwd}"], "Internal": internal},
+            "is_internal": internal,
+        }
+        meta_file.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+    elif meta_source == "db":
+        db_path = agy_root / "conversation_summaries.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS conversation_summaries ("
+            "conversation_id TEXT PRIMARY KEY, "
+            "workspace_uris TEXT NOT NULL, "
+            "parent_conversation_id TEXT NOT NULL DEFAULT '', "
+            "nesting_depth INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?, ?)",
+            (
+                cid,
+                json.dumps([f"file://{cwd}"]),
+                "parent-1" if internal else "",
+                1 if internal else 0,
+            ),
+        )
+        conn.commit()
+        conn.close()
+    elif meta_source == "history":
+        history = agy_root / "history.jsonl"
+        with history.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"workspace": cwd, "conversationId": cid}) + "\n")
+    return transcript
+
+
+def test_parse_agy_session_strips_metadata_and_skips_thinking(settings):
+    today = datetime.now(TZ).date()
+    transcript = write_agy(
+        settings.agy_log_root, "agy-conv-1", today, cwd="/Users/me/personal_agent"
+    )
+    session = parse_agy_session(transcript, cwd="/Users/me/personal_agent")
+    assert session is not None
+    assert session.source == "agy"
+    assert session.session_id == "agy-conv-1"
+    assert session.project == "personal_agent"
+    assert [t.text for t in session.user_turns] == [
+        "把 agy 会话纳入今日总结",
+        "不对，也要改成读取 agy 的 transcript.jsonl",
+    ]
+    assert [t.text for t in session.assistant_turns] == ["我只改了 pi 的配置路径。"]
+    assert session.tools["read_file"] == 1
+    assert session.tools["edit_file"] == 1
+    all_text = " ".join(t.text for t in session.turns)
+    assert "ADDITIONAL_METADATA" not in all_text
+    assert "USER_SETTINGS_CHANGE" not in all_text
+    assert "should not leak" not in all_text
+    assert "tool output noise" not in all_text
+    assert "system reminder noise" not in all_text
+
+
+def test_collect_local_includes_agy_and_localizes_time(logs, settings):
+    today = logs
+    yesterday = today - timedelta(days=1)
+    write_agy(
+        settings.agy_log_root,
+        "agy-main",
+        today,
+        cwd="/Users/me/my%20agy%20proj",
+        meta_source="db",
+        old_day=yesterday,
+    )
+    write_agy(
+        settings.agy_log_root,
+        "agy-subagent",
+        today,
+        cwd="/Users/me/personal_agent",
+        internal=True,
+        meta_source="db",
+    )
+    write_agy(
+        settings.agy_log_root,
+        "agy-hist",
+        today,
+        cwd="/Users/me/hist_proj",
+        meta_source="history",
+    )
+
+    sessions = collect_local(
+        settings.agent_log_root,
+        settings.codex_log_root,
+        today,
+        TZ,
+        agy_root=settings.agy_log_root,
+    )
+    agy_sessions = [s for s in sessions if s.source == "agy"]
+    assert {s.session_id for s in agy_sessions} == {"agy-main", "agy-hist"}
+
+    main = next(s for s in agy_sessions if s.session_id == "agy-main")
+    assert main.cwd == "/Users/me/my agy proj"
+    assert main.project == "my agy proj"
+    assert main.history_turns == 2
+    assert main.started_at is not None and main.started_at.strftime("%H:%M") == "10:35"
+    assert main.ended_at is not None and main.ended_at.strftime("%H:%M") == "10:38"
+    assert "old_tool" not in main.tools and main.tools["read_file"] == 1
+
+    digest = run_digest(settings, today, use_llm=False)
+    assert "agy 2 个" in digest.markdown
+    assert "my agy proj" in digest.markdown
+    assert "今日 10:35–10:38" in digest.markdown
+    assert "昨天的旧问题" not in digest.markdown
+    assert any(item["source"] == "agy" for item in corrections(digest.sessions))
+
+
+def test_remote_sessions_include_agy_from_ssh_tar(settings, tmp_path):
+    today = datetime.now(TZ).date()
+    staging = tmp_path / "staging"
+    write_agy(
+        staging / ".gemini" / "antigravity-cli",
+        "remote-agy-1",
+        today,
+        cwd="/home/hia/remote-agy-proj",
+        meta_source="json",
+    )
+    buffer = BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for rel in (
+            ".gemini/antigravity-cli/brain/remote-agy-1/.system_generated/logs/transcript.jsonl",
+            ".gemini/antigravity-cli/cache/conversation_metadata.json",
+        ):
+            data = (staging / rel).read_bytes()
+            info = tarfile.TarInfo(rel)
+            info.size = len(data)
+            archive.addfile(info, BytesIO(data))
+
+    class Result:
+        returncode = 0
+        stdout = buffer.getvalue()
+        stderr = b""
+
+    sessions, error = fetch_remote_sessions(
+        "2404", tmp_path / "remote", runner=lambda *a, **k: Result()
+    )
+    assert error == ""
+    assert len(sessions) == 1
+    assert sessions[0].source == "agy"
+    assert sessions[0].host == "2404"
+    assert sessions[0].project == "remote-agy-proj"
+
+
+def test_digest_includes_traffic_section_when_sources_present(logs, settings, monkeypatch):
+    from your_assistant.config import load_settings
+    from your_assistant.traffic import sync_remote_traffic
+
+    today = logs
+    settings.traffic_db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(settings.traffic_db_path)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS traffic_daily ("
+        "day TEXT NOT NULL, is_proxied INTEGER NOT NULL, process TEXT NOT NULL, "
+        "host TEXT NOT NULL, proxy_node TEXT NOT NULL, rule_group TEXT NOT NULL, "
+        "upload_bytes INTEGER NOT NULL DEFAULT 0, download_bytes INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (day, is_proxied, process, host, proxy_node, rule_group))"
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO traffic_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (today.isoformat(), 1, "agy", "aicode.googleapis.com", "🇺🇸 美国 03", "AI", 1024, 4096),
+            (today.isoformat(), 0, "RustDesk", "10.19.127.218", "DIRECT", "DIRECT", 500, 1500),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("ASSISTANT_REMOTE_TRAFFIC_HOSTS", "24.04")
+    settings = load_settings(env_file=Path("/nonexistent/.env"))
+
+    remote_payload = {
+        "rows": [
+            [today.isoformat(), 1, "curl", "releases.openai.com", "🇺🇸 美国 03", "Proxy", 2048, 8192]
+        ]
+    }
+
+    class OkResult:
+        returncode = 0
+        stdout = json.dumps(remote_payload).encode("utf-8")
+        stderr = b""
+
+    monkeypatch.setattr(
+        "your_assistant.traffic.sync_remote_traffic",
+        lambda host, dest, **kwargs: sync_remote_traffic(
+            host,
+            dest,
+            runner=lambda *a, **k: OkResult(),
+            **{k: v for k, v in kwargs.items() if k != "runner"},
+        ),
+    )
+
+    digest = run_digest(settings, today, use_llm=False)
+    assert digest.traffic is not None
+    assert "## 代理流量" in digest.markdown
+    assert "本机" in digest.markdown
+    assert "24.04" in digest.markdown
+    assert "releases.openai.com" in digest.markdown
+    assert "已剔除直连/拦截" in digest.markdown

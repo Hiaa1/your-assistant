@@ -215,12 +215,18 @@ class ImapMailSource:
             backfill = state is None or not int(state["initial_done"])
             reset = bool(state) and previous_validity not in (0, uidvalidity)
 
-            uids = self._candidate_uids(connection, state, backfill, reset)
-            last_ok_uid = previous_uid
+            everything = self._search(connection, "ALL")
+            unseen = set(self._search(connection, "UNSEEN"))
+            uids = self._candidate_uids(
+                connection, everything, unseen, previous_uid, backfill, reset
+            )
+            last_ok_uid = 0 if reset else previous_uid
             failed: list[int] = []
             for uid in uids:
                 try:
-                    if self._fetch_and_store(connection, uid, uidvalidity, is_new=not backfill):
+                    if self._fetch_and_store(
+                        connection, uid, uidvalidity, unseen=uid in unseen, is_new=not backfill
+                    ):
                         result.new += 1
                     result.scanned += 1
                     last_ok_uid = max(last_ok_uid, uid)
@@ -228,6 +234,7 @@ class ImapMailSource:
                     failed.append(uid)
                     result.errors = (*result.errors, f"UID {uid}: {type(exc).__name__}: {exc}")
 
+            self.repo.sync_seen_flags(self.account, uidvalidity, set(everything) | unseen, unseen)
             self.repo.save_sync_state(
                 self.account,
                 uidvalidity=uidvalidity,
@@ -281,44 +288,43 @@ class ImapMailSource:
 
     def _search(self, connection: imaplib.IMAP4, criterion: str) -> list[int]:
         status, data = connection.uid("search", None, criterion)
-        if status != "OK" or not data or not data[0]:
-            return []
-        return [int(item) for item in data[0].split()]
+        if status != "OK" or not data or data[0] is None:
+            raise imaplib.IMAP4.error(f"UID SEARCH {criterion} 失败：{status}")
+        return sorted(int(item) for item in data[0].split())
 
     def _candidate_uids(
         self,
         connection: imaplib.IMAP4,
-        state: Any,
+        everything: list[int],
+        unseen: set[int],
+        last_uid: int,
         backfill: bool,
         reset: bool,
     ) -> list[int]:
         limit = max(1, self.settings.initial_mail_limit)
-        everything = self._search(connection, "ALL")
-        unseen = self._search(connection, "UNSEEN")
+        recent_window = set(everything[-limit:]) | unseen
         if backfill:
-            return sorted(set(everything[-limit:]) | set(unseen))
+            return sorted(recent_window)
 
-        pending = self.repo.pending_uids(self.account)
         if reset:
             since = self.repo.last_sync_at(self.account) or (datetime.now(UTC) - timedelta(days=2))
             recent = self._search(connection, f"SINCE {_imap_date(since - timedelta(days=2))}")
             # UID 全部重排：按日期回看，靠 message_id 去重，不重复入库
-            return sorted(set(everything[-limit:]) | set(unseen) | set(recent) | set(pending))
+            return sorted(recent_window | set(recent))
 
-        last_uid = int(state["last_uid"]) if state else 0
-        fresh = self._search(connection, f"UID {last_uid + 1}:*")
-        return sorted(set(fresh) | set(unseen) | set(pending))
+        fresh = {uid for uid in self._search(connection, f"UID {last_uid + 1}:*") if uid > last_uid}
+        return sorted(fresh | unseen | set(self.repo.pending_uids(self.account)))
 
     def _fetch_and_store(
-        self, connection: imaplib.IMAP4, uid: int, uidvalidity: int, *, is_new: bool
+        self, connection: imaplib.IMAP4, uid: int, uidvalidity: int, *, unseen: bool, is_new: bool
     ) -> bool:
         # 先只取头部判断是否已入库，避免每轮都把已知邮件的正文重下一遍
         header = self._fetch_header(connection, uid)
         message_id = _header_message_id(header)
         if message_id and self.repo.exists(message_id):
+            self.repo.rebind_uid(self.account, message_id, uidvalidity, uid, unseen=unseen)
             return False
 
-        unseen = self._is_unseen(connection, uid)
         size = self._message_size(connection, uid)
         truncated = bool(size and size > MAX_RAW_BYTES)
         raw = (
@@ -340,6 +346,7 @@ class ImapMailSource:
             truncated=truncated,
         )
         if self.repo.exists(message.message_id):
+            self.repo.rebind_uid(self.account, message.message_id, uidvalidity, uid, unseen=unseen)
             return False
         classification = self.classifier.classify(message.sender, message.subject)
         return self.repo.insert(message, is_new=is_new, classification=classification)
@@ -378,13 +385,6 @@ class ImapMailSource:
         if header and body:
             return header + b"\n" + body
         return header or body
-
-    def _is_unseen(self, connection: imaplib.IMAP4, uid: int) -> bool:
-        status, data = connection.uid("fetch", str(uid), "(FLAGS)")
-        if status != "OK":
-            return False
-        flags = b" ".join(item for item in data if isinstance(item, bytes))
-        return b"\\seen" not in flags.lower()
 
     def _store_raw(self, raw: bytes, uidvalidity: int, uid: int) -> Path:
         directory = self.settings.data_dir / "mail" / self.account / str(uidvalidity)

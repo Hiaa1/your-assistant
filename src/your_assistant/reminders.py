@@ -55,7 +55,7 @@ def plan(conn: sqlite3.Connection, now: datetime | None = None) -> int:
         """
         SELECT id, notify, first_seen_at FROM mail_messages
         WHERE ack_at IS NULL AND notify != 'none'
-          AND (server_unseen = 1 OR is_new = 1)
+          AND server_unseen = 1
         """
     ).fetchall()
     inserted = 0
@@ -87,7 +87,7 @@ def due(conn: sqlite3.Connection, now: datetime | None = None) -> list[Reminder]
                m.subject, m.sender, m.category, m.notify, m.importance
         FROM reminders r JOIN mail_messages m ON m.id = r.mail_id
         WHERE r.sent_at IS NULL AND m.ack_at IS NULL
-          AND (m.server_unseen = 1 OR m.is_new = 1)
+          AND m.server_unseen = 1
           AND r.scheduled_at <= ?
         ORDER BY r.scheduled_at
         """,
@@ -148,7 +148,7 @@ def panel(conn: sqlite3.Connection, limit: int = 20) -> list[Reminder]:
         SELECT r.id, r.mail_id, r.seq, r.scheduled_at, r.sent_at,
                m.subject, m.sender, m.category, m.notify, m.importance
         FROM reminders r JOIN mail_messages m ON m.id = r.mail_id
-        WHERE m.ack_at IS NULL AND (m.server_unseen = 1 OR m.is_new = 1)
+        WHERE m.ack_at IS NULL AND m.server_unseen = 1
           AND r.id = (SELECT MAX(r2.id) FROM reminders r2 WHERE r2.mail_id = r.mail_id)
         ORDER BY m.importance DESC, r.scheduled_at
         LIMIT ?
@@ -178,10 +178,10 @@ def counts(conn: sqlite3.Connection) -> dict[str, int]:
         SELECT
             (SELECT COUNT(*) FROM reminders r JOIN mail_messages m ON m.id = r.mail_id
              WHERE r.sent_at IS NULL AND m.ack_at IS NULL
-               AND (m.server_unseen = 1 OR m.is_new = 1)) AS pending,
+               AND m.server_unseen = 1) AS pending,
             (SELECT COUNT(*) FROM reminders r JOIN mail_messages m ON m.id = r.mail_id
              WHERE r.sent_at IS NOT NULL AND r.ack_at IS NULL AND m.ack_at IS NULL
-               AND (m.server_unseen = 1 OR m.is_new = 1)) AS sent
+               AND m.server_unseen = 1) AS sent
         """
     ).fetchone()
     return {"pending": int(row["pending"]), "sent": int(row["sent"])}

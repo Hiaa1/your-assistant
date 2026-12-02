@@ -178,6 +178,33 @@ class MailRepository:
         ).fetchone()
         return row is not None
 
+    def rebind_uid(
+        self, account: str, message_id: str, uidvalidity: int, uid: int, *, unseen: bool
+    ) -> None:
+        self.conn.execute(
+            "UPDATE mail_messages SET uidvalidity = ?, uid = ?, server_unseen = ? "
+            "WHERE account = ? AND message_id = ? AND uidvalidity != ?",
+            (uidvalidity, uid, int(unseen), account, message_id, uidvalidity),
+        )
+        self.conn.commit()
+
+    def sync_seen_flags(
+        self, account: str, uidvalidity: int, inbox: set[int], unseen: set[int]
+    ) -> None:
+        rows = self.conn.execute(
+            "SELECT uid, server_unseen FROM mail_messages WHERE account = ? AND uidvalidity = ?",
+            (account, uidvalidity),
+        ).fetchall()
+        self.conn.executemany(
+            "UPDATE mail_messages SET server_unseen = ? "
+            "WHERE account = ? AND uidvalidity = ? AND uid = ?",
+            (
+                (int(row["uid"] in unseen), account, uidvalidity, row["uid"])
+                for row in rows
+                if row["uid"] in inbox and row["server_unseen"] != (row["uid"] in unseen)
+            ),
+        )
+
     def insert(
         self,
         message: MailMessage,
@@ -229,7 +256,7 @@ class MailRepository:
         rows = self.conn.execute(
             """
             SELECT * FROM mail_messages
-            WHERE ack_at IS NULL AND (server_unseen = 1 OR is_new = 1)
+            WHERE ack_at IS NULL AND server_unseen = 1
             ORDER BY COALESCE(sent_at, '') DESC
             LIMIT ?
             """,
@@ -256,7 +283,7 @@ class MailRepository:
         clauses: list[str] = []
         params: list[Any] = []
         if unread_only:
-            clauses.append("ack_at IS NULL AND (server_unseen = 1 OR is_new = 1)")
+            clauses.append("ack_at IS NULL AND server_unseen = 1")
         if importance is not None:
             clauses.append("importance = ?")
             params.append(importance.value)
@@ -312,13 +339,13 @@ class MailRepository:
             SELECT
                 (SELECT COUNT(*) FROM mail_messages) AS total,
                 (SELECT COUNT(*) FROM mail_messages
-                 WHERE ack_at IS NULL AND (server_unseen = 1 OR is_new = 1)) AS unread,
+                 WHERE ack_at IS NULL AND server_unseen = 1) AS unread,
                 (SELECT COUNT(*) FROM mail_messages WHERE importance = 'critical') AS critical,
                 (SELECT COUNT(*) FROM mail_messages
-                 WHERE ack_at IS NULL AND (server_unseen = 1 OR is_new = 1)
+                 WHERE ack_at IS NULL AND server_unseen = 1
                    AND importance IN ('critical', 'high')) AS important_unread,
                 (SELECT COUNT(*) FROM mail_messages
-                 WHERE ack_at IS NULL AND (server_unseen = 1 OR is_new = 1)
+                 WHERE ack_at IS NULL AND server_unseen = 1
                    AND notify != 'none') AS alert
             """
         ).fetchone()

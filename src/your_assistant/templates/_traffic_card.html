@@ -1,0 +1,40 @@
+{% import "_icons.html" as ui %}
+<div class="widget" data-card="traffic">
+  {% if traffic.warnings %}<span class="widget-dot" title="{{ traffic.warnings|join('；') }}" aria-hidden="true"></span>{% endif %}
+  <span class="widget-label">{{ ui.icon("traffic", 13) }} 今日流量</span>
+  <div class="traffic-head">
+    <span class="widget-value traffic-value">{{ traffic.total|bytes }}</span>
+    <span class="widget-sub">↑ {{ traffic.upload|bytes }} · ↓ {{ traffic.download|bytes }}</span>
+  </div>
+  <ul class="traffic-machines">
+    {% for machine in traffic.machines %}
+    <li>
+      <span class="traffic-machine-name">
+        {{ machine.label }}
+        {% if machine.stale %}
+        <span class="traffic-badge warn" title="{{ machine.error }}（缓存于 {{ machine.synced_at }}）">缓存</span>
+        {% elif not machine.available %}
+        <span class="traffic-badge off" title="{{ machine.error }}">离线</span>
+        {% endif %}
+      </span>
+      <span class="traffic-machine-val">{{ machine.total|bytes }} · {{ "%.0f"|format(machine.pct) }}%</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if traffic.top_processes %}
+  <ul class="traffic-top">
+    {% for item in traffic.top_processes[:3] %}
+    <li>
+      <span class="traffic-item-name" title="{{ item.name }}">{{ item.name }}</span>
+      <span class="traffic-item-val">{{ item.total|bytes }} ({{ "%.0f"|format(item.pct) }}%)</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% elif traffic.total == 0 %}
+  <span class="widget-text muted">暂无今日代理转发记录</span>
+  {% endif %}
+  <div class="widget-actions">
+    <a class="widget-foot" href="/api/traffic/detail" data-traffic-open>{{ ui.icon("traffic", 13) }} 详情与趋势 →</a>
+    <button type="button" class="widget-mini" id="traffic-refresh" data-csrf="{{ csrf }}">刷新</button>
+  </div>
+</div>
