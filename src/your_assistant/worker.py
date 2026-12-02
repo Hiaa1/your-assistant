@@ -104,7 +104,18 @@ def sync_eink_screen(settings: Settings) -> None:
     if result.skipped:
         log.info("墨水屏整点检查：内容无变化（%s），跳过推送", result.content_hash[:10])
     elif result.pushed:
-        log.info("墨水屏整点推送完成（%s）→ %s", result.content_hash[:10], result.out_path)
+        ble_notes = [
+            line.strip()
+            for line in (result.stdout or "").splitlines()
+            if "Live battery" in line or "Telemetry unavailable" in line or "Transfer done" in line
+        ]
+        detail = f"（{' | '.join(ble_notes)}）" if ble_notes else ""
+        log.info(
+            "墨水屏整点推送完成（%s）→ %s%s",
+            result.content_hash[:10],
+            result.out_path,
+            detail,
+        )
     elif not result.ok:
         log.warning("墨水屏推送失败：%s", result.reason)
 

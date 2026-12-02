@@ -1581,34 +1581,57 @@ def main():
         with open(args.snapshot, encoding="utf-8") as f:
             snapshot = json.load(f)
 
-    bat_pct: int | None = None
-    bat_mv: int | None = args.battery_mv
-    if bat_mv is not None:
-        bat_pct = max(0, min(100, (bat_mv - 2200) // 9))
-    elif not args.dry_run:
-        print("[ble] Reading live battery telemetry...")
-        bat_pct, bat_mv = asyncio.run(driver.read_battery(args.address or None))
-        if bat_pct is not None:
-            print(f"[ble] Live battery: {bat_pct}% ({bat_mv} mV)")
-        else:
-            print("[ble] Telemetry not seen in adv, rendering with '--%'")
+    async def _run() -> None:
+        bat_pct: int | None = None
+        bat_mv: int | None = args.battery_mv
+        resolved = None
 
-    img = render_c2_image(snapshot, bat_pct, bat_mv, zpix_path=args.font)
-    if args.rotate:
-        img = img.rotate(args.rotate, expand=False)
+        if bat_mv is not None:
+            bat_pct = max(0, min(100, (bat_mv - 2200) // 9))
+        elif not args.dry_run:
+            print('[ble] Scanning for 7.5" EPD + live battery...')
+            info, ble_dev = await driver.find_target_device(
+                args.address or None,
+                timeout=12.0,
+                require_telemetry=True,
+            )
+            resolved = (info, ble_dev)
+            bat_pct, bat_mv = info.battery_pct, info.battery_mv
+            if bat_pct is None:
+                bat_pct = await driver.read_gatt_battery_pct(ble_dev)
+            if bat_pct is not None and bat_mv is not None:
+                print(f"[ble] Live battery: {bat_pct}% ({bat_mv} mV)")
+            elif bat_pct is not None:
+                print(f"[ble] Live battery (GATT 0x2A19): {bat_pct}%")
+            else:
+                print("[ble] Telemetry unavailable, rendering with '--%'")
 
-    bw, red, prev = quantize_to_preview(img, driver)
-    if args.out:
-        out_dir = os.path.dirname(os.path.abspath(args.out))
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-        prev.save(args.out)
-        print(f"[render] Saved quantized 3-color preview: {args.out}")
+        img = render_c2_image(snapshot, bat_pct, bat_mv, zpix_path=args.font)
+        if args.rotate:
+            img = img.rotate(args.rotate, expand=False)
 
-    if args.dry_run:
-        return
+        bw, red, prev = quantize_to_preview(img, driver)
+        if args.out:
+            out_dir = os.path.dirname(os.path.abspath(args.out))
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            prev.save(args.out)
+            print(f"[render] Saved quantized 3-color preview: {args.out}")
 
-    asyncio.run(driver.push_planes(bw, red, args.address or None, args.mode, args.fast, args.wait))
+        if args.dry_run:
+            return
+
+        await driver.push_planes(
+            bw,
+            red,
+            args.address or None,
+            args.mode,
+            args.fast,
+            args.wait,
+            resolved=resolved,
+        )
+
+    asyncio.run(_run())
 
 
 if __name__ == "__main__":
