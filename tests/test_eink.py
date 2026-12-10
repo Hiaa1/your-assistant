@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -116,6 +116,94 @@ def test_build_snapshot_handles_empty_state_gracefully(settings):
     assert snap["review"]["summary"] == ""
 
 
+def test_build_snapshot_task_badges_cover_all_timer_states(settings):
+    day = date(2026, 12, 7)
+    now = datetime(2026, 12, 7, 16, 48, 0, tzinfo=UTC)
+    cfg = replace(settings, calendar_enabled=False)
+    cfg.ensure_dirs()
+    write_tasks(
+        day_path(cfg.vault_dir, day.isoformat()),
+        TaskDay(
+            day=day.isoformat(),
+            tasks=[
+                # 1. 未开始
+                Task(title="未开始任务", done=False, minutes=60, spent=0),
+                # 2. 倒计时进行中（已跑 25m，剩 35m）
+                Task(
+                    title="倒计时进行中",
+                    done=False,
+                    minutes=60,
+                    spent=0,
+                    started_at=now - timedelta(minutes=25),
+                    counting_up=False,
+                ),
+                # 3. 倒计时暂停（已跑 25m，剩 35m）
+                Task(title="倒计时暂停", done=False, minutes=60, spent=25 * 60),
+                # 4. 正计时进行中（已 60m + 15m = 1h15m）
+                Task(
+                    title="正计时进行中",
+                    done=False,
+                    minutes=60,
+                    spent=3600,
+                    started_at=now - timedelta(minutes=15),
+                    counting_up=True,
+                ),
+                # 5. 正计时暂停（已 75m）
+                Task(title="正计时暂停", done=False, minutes=60, spent=75 * 60),
+                # 6. 已完成且有超额计时（7625s = 127m -> 用2h7m）
+                Task(title="已完成有计时", done=True, minutes=60, spent=7625),
+                # 7. 已完成且计时不足 1 分钟（9s -> 用1m）
+                Task(title="已完成短计时", done=True, minutes=60, spent=9),
+                # 8. 已完成但未计时（spent=0 -> 不显示右侧框）
+                Task(title="已完成未计时", done=True, minutes=60, spent=0),
+            ],
+        ),
+    )
+
+    snap = build_snapshot(cfg, day=day, now=now, weather=None)
+    by_title = {t["title"]: t for t in snap["tasks"]}
+
+    assert by_title["未开始任务"]["badge"] == "剩60m"
+    assert by_title["未开始任务"]["urgent"] is False
+
+    assert by_title["倒计时进行中"]["badge"] == "剩35m"
+    assert by_title["倒计时进行中"]["urgent"] is True
+    assert by_title["倒计时进行中"]["remaining_minutes"] == 35
+
+    assert by_title["倒计时暂停"]["badge"] == "剩35m"
+    assert by_title["倒计时暂停"]["urgent"] is False
+    assert by_title["倒计时暂停"]["remaining_minutes"] == 35
+
+    assert by_title["正计时进行中"]["badge"] == "已1h15m"
+    assert by_title["正计时进行中"]["urgent"] is True
+    assert by_title["正计时进行中"]["counting_up"] is True
+    assert by_title["正计时进行中"]["spent_minutes"] == 75
+
+    assert by_title["正计时暂停"]["badge"] == "已1h15m"
+    assert by_title["正计时暂停"]["urgent"] is False
+    assert by_title["正计时暂停"]["spent_minutes"] == 75
+
+    assert by_title["已完成有计时"]["badge"] == "用2h7m"
+    assert by_title["已完成有计时"]["urgent"] is False
+    assert by_title["已完成有计时"]["spent_minutes"] == 127
+
+    assert by_title["已完成短计时"]["badge"] == "用1m"
+    assert by_title["已完成短计时"]["spent_minutes"] == 1
+
+    assert by_title["已完成未计时"]["badge"] == ""
+    assert by_title["已完成未计时"]["spent_minutes"] == 0
+
+    # Hash stability: 15s later inside the same minute doesn't churn; 2m later updates hash
+    snap_same_min = build_snapshot(cfg, day=day, now=now + timedelta(seconds=15), weather=None)
+    assert snapshot_hash(snap_same_min) == snapshot_hash(snap)
+
+    snap_later = build_snapshot(cfg, day=day, now=now + timedelta(minutes=2), weather=None)
+    assert snapshot_hash(snap_later) != snapshot_hash(snap)
+    later_by_title = {t["title"]: t for t in snap_later["tasks"]}
+    assert later_by_title["倒计时进行中"]["badge"] == "剩33m"
+    assert later_by_title["正计时进行中"]["badge"] == "已1h17m"
+
+
 def test_sync_eink_dedup_skips_unchanged_and_retries_on_failure(settings):
     day = date(2026, 12, 2)
     cfg = replace(settings, calendar_enabled=False)
@@ -195,7 +283,9 @@ def test_snapshot_hash_is_stable():
     }
     assert snapshot_hash(a) == snapshot_hash(b)
     c = {**a, "events": [{"time": "10:00", "title": "组会"}]}
+    d = {**a, "events": [{"time": "10:00-11:00", "title": "组会"}]}
     assert snapshot_hash(c) != snapshot_hash(a)
+    assert snapshot_hash(d) != snapshot_hash(c)
 
 
 def test_real_c2_render_produces_800x480_three_color_png(settings, tmp_path):
@@ -207,12 +297,33 @@ def test_real_c2_render_produces_800x480_three_color_png(settings, tmp_path):
         pytest.skip("screen_play renderer not installed on this machine")
 
     cfg = replace(settings, calendar_enabled=False)
+    cfg.ensure_dirs()
+    day = date(2026, 12, 2)
+    write_tasks(
+        day_path(cfg.vault_dir, day.isoformat()),
+        TaskDay(
+            day=day.isoformat(),
+            tasks=[
+                Task(title="未开始任务", done=False, minutes=60, spent=0),
+                Task(
+                    title="正计时中任务",
+                    done=False,
+                    minutes=60,
+                    spent=4500,
+                    started_at=datetime(2026, 12, 2, 10, 0, tzinfo=UTC),
+                    counting_up=True,
+                ),
+                Task(title="已完成有计时", done=True, minutes=60, spent=7625),
+                Task(title="已完成未计时", done=True, minutes=30, spent=0),
+            ],
+        ),
+    )
     out_png = tmp_path / "c2.png"
     res = sync_eink(
         cfg,
         push=False,
         out_path=out_png,
-        day=date(2026, 12, 2),
+        day=day,
         calendar_events=[{"time": "10:30", "title": "组会", "location": "204", "highlight": True}],
         weather={"temp": 11, "low": 6, "high": 14, "desc": "多云", "icon": "cloud"},
         battery_mv=2960,

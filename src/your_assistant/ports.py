@@ -129,3 +129,23 @@ class CalendarStore(Protocol):
         notes: str = "",
         sync_key: str = "",
     ) -> CalendarEvent: ...
+
+    def update_event(
+        self,
+        *,
+        event_id: str,
+        occurrence_day: date | None = None,
+        title: str,
+        day: date,
+        start_time: str = "",
+        end_time: str = "",
+        all_day: bool = False,
+        location: str = "",
+    ) -> CalendarEvent: ...
+
+    def delete_event(
+        self,
+        *,
+        event_id: str,
+        occurrence_day: date | None = None,
+    ) -> bool: ...

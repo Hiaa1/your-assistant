@@ -156,10 +156,10 @@ def reset(task: Task) -> None:
     task.started_at = None
 
 
-def toggle(task: Task) -> None:
+def toggle(task: Task, now: datetime | None = None) -> None:
     task.done = not task.done
-    if task.done:
-        task.started_at = None
+    if task.done and task.started_at:
+        stop(task, now or datetime.now(task.started_at.tzinfo or UTC))
 
 
 def remaining_seconds(task: Task, now: datetime) -> int:

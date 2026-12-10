@@ -28,13 +28,29 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from markupsafe import Markup, escape
 
+from .api_v1 import ApiV1Deps, mount_api_v1
 from .blog import list_posts, read_post
 from .config import Settings
 from .db import connect, log_event, migrate
 from .flows import build_briefing, confirm_draft, get_draft, latest_briefing, save_draft
 from .imap import inline_cid_images, mark_seen
 from .knowledge import KnowledgeIndex, display_path
+from .macos_calendar import (
+    _DELETE_INTENT_RE,
+    _UPDATE_INTENT_RE,
+    CalendarError,
+    MacOSCalendarStore,
+    ParsedCalendarAction,
+    ParsedSchedule,
+    add_parsed_event,
+    apply_calendar_action,
+    build_calendar_view,
+    list_candidate_events,
+    parse_natural_calendar_action,
+    parse_natural_schedule,
+)
 from .mail import IMPORTANCE_BY_CATEGORY, MailRepository, RuleClassifier
+from .model import build_llm
 from .models import (
     CATEGORY_LABELS,
     NOTIFY_BY_CATEGORY,
@@ -43,6 +59,7 @@ from .models import (
     Importance,
     Notify,
 )
+from .ports import CalendarStore, Llm
 from .reminders import acknowledge
 from .reminders import panel as reminder_panel
 from .reminders import plan as reminder_plan
@@ -263,7 +280,13 @@ def _today_label(settings: Settings) -> tuple[str, str]:
     return today.isoformat(), _day_label(today)
 
 
-def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
+def create_app(
+    settings: Settings,
+    *,
+    start_jobs: bool = False,
+    calendar_store: CalendarStore | None = None,
+    calendar_llm: Llm | None = None,
+) -> FastAPI:
     templates = Jinja2Templates(directory=str(TEMPLATES))
     templates.env.filters["dt"] = _fmt_dt
     templates.env.filters["dpath"] = display_path
@@ -352,6 +375,56 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
 
     def classifier() -> RuleClassifier:
         return RuleClassifier(settings.mail_rules_file)
+
+    def calendar_backend() -> CalendarStore:
+        return calendar_store or MacOSCalendarStore(settings)
+
+    def calendar_llm_backend() -> Llm | None:
+        return calendar_llm if calendar_llm is not None else build_llm(settings.llm)
+
+    def _empty_calendar_state(selected: date, *, enabled: bool, error: str) -> dict[str, Any]:
+        today = datetime.now(ZoneInfo(settings.timezone)).date()
+        return {
+            "enabled": enabled,
+            "error": error,
+            "calendar_name": settings.calendar_name,
+            "today_iso": today.isoformat(),
+            "selected_iso": selected.isoformat(),
+            "selected_label": f"{selected.month}月{selected.day}日",
+            "is_today": selected == today,
+            "prev_day": (selected - timedelta(days=1)).isoformat(),
+            "next_day": (selected + timedelta(days=1)).isoformat(),
+            "prev_week": (selected - timedelta(days=7)).isoformat(),
+            "next_week": (selected + timedelta(days=7)).isoformat(),
+            "month_label": f"{selected.year}年{selected.month}月",
+            "month_short": f"{selected.month}月",
+            "prev_month": (selected.replace(day=1) - timedelta(days=1)).replace(day=1).isoformat(),
+            "next_month": (selected.replace(day=1) + timedelta(days=32)).replace(day=1).isoformat(),
+            "week_days": [],
+            "month_weeks": [],
+            "all_day_events": [],
+            "timed_events": [],
+            "total_count": 0,
+            "hours": [],
+            "hour_height": 44,
+            "timeline_height": 0,
+            "now_line": None,
+            "initial_scroll_px": 0,
+        }
+
+    def _calendar_state(target_day: date | None = None) -> dict[str, Any]:
+        today_iso, _ = _today_label(settings)
+        selected = target_day or date.fromisoformat(today_iso)
+        if not settings.calendar_enabled:
+            return _empty_calendar_state(
+                selected,
+                enabled=False,
+                error="未启用 macOS 日历（ASSISTANT_CALENDAR_ENABLED=0）",
+            )
+        try:
+            return build_calendar_view(settings, selected, store=calendar_backend())
+        except CalendarError as exc:
+            return _empty_calendar_state(selected, enabled=True, error=str(exc))
 
     # ---- 登录 ----
     def locked(ip: str) -> bool:
@@ -463,6 +536,7 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
         tasks, task_text = _task_state()
         running_task = next((view for view in tasks if view["running"]), None)
         focus_html = _focus_html(running_task)
+        calendar_state = await asyncio.to_thread(_calendar_state)
         traffic = load_traffic_report(
             settings,
             date.fromisoformat(today_iso),
@@ -520,9 +594,255 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
                 tasks=tasks,
                 task_text=task_text,
                 focus_html=focus_html,
+                calendar=calendar_state,
                 traffic=traffic,
             ),
         )
+
+    # ---- 今日日程（macOS 日历视图，仅展示与自然语言新增） ----
+    @app.get("/api/calendar/today")
+    async def calendar_today(request: Request) -> JSONResponse:
+        session = require_session(request)
+        raw_day = request.query_params.get("date", "").strip()
+        selected: date | None = None
+        if raw_day:
+            try:
+                selected = date.fromisoformat(raw_day)
+            except ValueError:
+                selected = None
+        calendar_state = await asyncio.to_thread(_calendar_state, selected)
+        html = templates.get_template("_calendar_card.html").render(
+            calendar=calendar_state,
+            csrf=session.get("csrf", ""),
+            feedback="",
+        )
+        combined = calendar_state["all_day_events"] + calendar_state["timed_events"]
+        return JSONResponse(
+            {
+                "ok": True,
+                "html": html,
+                "selected_iso": calendar_state["selected_iso"],
+                "events": combined,
+                "all_day_events": calendar_state["all_day_events"],
+                "timed_events": calendar_state["timed_events"],
+                "error": calendar_state["error"],
+            }
+        )
+
+    @app.post("/calendar/parse")
+    async def calendar_parse(request: Request) -> JSONResponse:
+        form = await require_csrf(request)
+        raw_text = str(form.get("text", "")).strip()
+        if not raw_text:
+            return JSONResponse({"ok": False, "error": "请输入日程内容"}, status_code=400)
+        if not settings.calendar_enabled:
+            return JSONResponse({"ok": False, "error": "未启用 macOS 日历"}, status_code=400)
+        now = datetime.now(ZoneInfo(settings.timezone))
+        raw_selected = str(form.get("selected_date", "")).strip()
+        selected_day: date | None = None
+        if raw_selected:
+            try:
+                selected_day = date.fromisoformat(raw_selected)
+            except ValueError:
+                selected_day = None
+        try:
+            needs_candidates = bool(
+                _DELETE_INTENT_RE.search(raw_text) or _UPDATE_INTENT_RE.search(raw_text)
+            )
+            candidates = (
+                await asyncio.to_thread(
+                    list_candidate_events,
+                    settings,
+                    now,
+                    store=calendar_backend(),
+                )
+                if needs_candidates
+                else []
+            )
+            action = await asyncio.to_thread(
+                parse_natural_calendar_action,
+                raw_text,
+                reference_now=now,
+                selected_day=selected_day,
+                existing_events=candidates,
+                llm=calendar_llm_backend(),
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except CalendarError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        return JSONResponse({"ok": True, "parsed": action.to_dict()})
+
+    @app.post("/calendar/apply")
+    async def calendar_apply(request: Request) -> Any:
+        form = await require_csrf(request)
+        session = session_of(request) or {}
+        if not settings.calendar_enabled:
+            return JSONResponse({"ok": False, "error": "未启用 macOS 日历"}, status_code=400)
+
+        action_kind = str(form.get("op") or form.get("action") or "add").strip().lower()
+        if action_kind not in {"add", "update", "delete"}:
+            return JSONResponse({"ok": False, "error": "无效的日历操作"}, status_code=400)
+
+        try:
+            day_str = str(form.get("date", "")).strip()
+            target_date_str = str(form.get("target_date", "")).strip()
+            target_day = date.fromisoformat(target_date_str) if target_date_str else None
+            day = date.fromisoformat(day_str) if day_str else (target_day or date.today())
+            title = str(form.get("title", "")).strip()
+            target_title = str(form.get("target_title", "")).strip()
+            if action_kind in {"add", "update"} and not title:
+                raise ValueError("日程标题不能为空")
+            all_day = str(form.get("all_day", "")).lower() in {"1", "true", "yes", "on"}
+            start_time = "" if all_day else str(form.get("start_time", "")).strip()
+            end_time = "" if all_day else str(form.get("end_time", "")).strip()
+            location = str(form.get("location", "")).strip()
+            act = ParsedCalendarAction(
+                action=action_kind,
+                day=day,
+                title=title or target_title,
+                start_time=start_time,
+                end_time=end_time,
+                all_day=all_day or not start_time,
+                location=location,
+                event_id=str(form.get("event_id", "")).strip(),
+                target_day=target_day,
+                target_title=target_title,
+                target_time_label=str(form.get("target_time_label", "")).strip(),
+                target_calendar=str(form.get("target_calendar", "")).strip(),
+            )
+            result = await asyncio.to_thread(
+                apply_calendar_action,
+                settings,
+                act,
+                store=calendar_backend(),
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except CalendarError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+        view_day = act.day if action_kind != "delete" else (act.target_day or act.day)
+        calendar_state = await asyncio.to_thread(_calendar_state, view_day)
+        info = act.to_dict()
+        loc_suffix = f" @ {act.location}" if act.location and action_kind != "delete" else ""
+        if action_kind == "add":
+            feedback = (
+                f"已加入 {info['date_label']} {info['time_label']}「{act.title}」{loc_suffix}"
+            )
+        elif action_kind == "update":
+            feedback = (
+                f"已修改为 {info['date_label']} {info['time_label']}「{act.title}」{loc_suffix}"
+            )
+        else:
+            del_label = info["target_date_label"] or info["date_label"]
+            del_time = info["target_time_label"] or info["time_label"]
+            feedback = f"已删除 {del_label} {del_time}「{act.target_title or act.title}」"
+
+        html = templates.get_template("_calendar_card.html").render(
+            calendar=calendar_state,
+            csrf=session.get("csrf", ""),
+            feedback=feedback,
+        )
+        combined = calendar_state["all_day_events"] + calendar_state["timed_events"]
+        return JSONResponse(
+            {
+                "ok": True,
+                "html": html,
+                "selected_iso": calendar_state["selected_iso"],
+                "result": result,
+                "events": combined,
+            }
+        )
+
+    @app.post("/calendar/add")
+    async def calendar_add(request: Request) -> Any:
+        form = await require_csrf(request)
+        session = session_of(request) or {}
+        if not settings.calendar_enabled:
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": "未启用 macOS 日历"}, status_code=400)
+            raise HTTPException(status_code=400, detail="未启用 macOS 日历")
+
+        now = datetime.now(ZoneInfo(settings.timezone))
+        explicit_title = str(form.get("title", "")).strip()
+        explicit_date = str(form.get("date", "")).strip()
+        try:
+            if explicit_title and explicit_date:
+                target_day = date.fromisoformat(explicit_date)
+                all_day = str(form.get("all_day", "")).lower() in {"1", "true", "yes", "on"}
+                start_time = "" if all_day else str(form.get("start_time", "")).strip()
+                end_time = "" if all_day else str(form.get("end_time", "")).strip()
+                location = str(form.get("location", "")).strip()
+                parsed = ParsedSchedule(
+                    day=target_day,
+                    title=explicit_title,
+                    start_time=start_time,
+                    end_time=end_time,
+                    all_day=all_day or not start_time,
+                    location=location,
+                )
+            else:
+                raw_text = str(form.get("text", "")).strip()
+                if not raw_text:
+                    if _wants_json(request):
+                        return JSONResponse(
+                            {"ok": False, "error": "请输入日程内容"}, status_code=400
+                        )
+                    raise HTTPException(status_code=400, detail="日程内容不能为空")
+                parsed = await asyncio.to_thread(
+                    parse_natural_schedule,
+                    raw_text,
+                    reference_now=now,
+                    llm=calendar_llm_backend(),
+                )
+        except ValueError as exc:
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+        try:
+            saved = await asyncio.to_thread(
+                add_parsed_event,
+                settings,
+                parsed,
+                store=calendar_backend(),
+            )
+        except CalendarError as exc:
+            if _wants_json(request):
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+
+        if _wants_json(request):
+            calendar_state = await asyncio.to_thread(_calendar_state, parsed.day)
+            info = parsed.to_dict()
+            loc_suffix = f" @ {parsed.location}" if parsed.location else ""
+            feedback = (
+                f"已加入 {info['date_label']} {info['time_label']}「{saved.title}」{loc_suffix}"
+            )
+            html = templates.get_template("_calendar_card.html").render(
+                calendar=calendar_state,
+                csrf=session.get("csrf", ""),
+                feedback=feedback,
+            )
+            combined = calendar_state["all_day_events"] + calendar_state["timed_events"]
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "html": html,
+                    "selected_iso": calendar_state["selected_iso"],
+                    "event": {
+                        "id": saved.id,
+                        "date": parsed.day.isoformat(),
+                        "title": saved.title,
+                        "all_day": saved.all_day,
+                        "calendar": saved.calendar,
+                        "location": saved.location,
+                    },
+                    "events": combined,
+                }
+            )
+        return RedirectResponse("/", status_code=303)
 
     # ---- 今日任务 ----
     def _task_file() -> tuple[str, Path]:
@@ -651,7 +971,8 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
     @app.post("/tasks/{index}/toggle")
     async def tasks_toggle(request: Request, index: int) -> Any:
         await require_csrf(request)
-        _mutate_task(index, task_toggle)
+        now = datetime.now(ZoneInfo(settings.timezone))
+        _mutate_task(index, lambda task: task_toggle(task, now))
         if _wants_json(request):
             return _tasks_json(request)
         return RedirectResponse("/", status_code=303)
@@ -1310,5 +1631,47 @@ def create_app(settings: Settings, *, start_jobs: bool = False) -> FastAPI:
             },
             media_type="application/manifest+json",
         )
+
+    def _greeting_payload() -> dict[str, Any]:
+        now = datetime.now(ZoneInfo(settings.timezone))
+        today = now.date()
+        return {
+            "hello": "早上好" if now.hour < 12 else ("下午好" if now.hour < 18 else "晚上好"),
+            "date": _day_label(today),
+            "festival": FESTIVALS.get((today.month, today.day), ""),
+            "message": random.choice(GREETINGS),
+        }
+
+    def _start_review_worker() -> None:
+        with review_lock:
+            if review_state["running"]:
+                return
+            review_state.update(running=True, step="准备", error="")
+        threading.Thread(target=_review_worker, daemon=True).start()
+
+    mount_api_v1(
+        app,
+        ApiV1Deps(
+            settings=settings,
+            session_of=session_of,
+            open_conn=open_conn,
+            mail_repo=mail_repo,
+            index_of=index_of,
+            classifier=classifier,
+            calendar_backend=calendar_backend,
+            calendar_llm_backend=calendar_llm_backend,
+            calendar_state=_calendar_state,
+            task_file=_task_file,
+            task_state=_task_state,
+            mutate_task=_mutate_task,
+            today_label=lambda: _today_label(settings),
+            review_summary=_review_summary,
+            render_markdown=lambda text: str(_render_markdown(text)),
+            greeting_payload=_greeting_payload,
+            review_state=review_state,
+            review_lock=review_lock,
+            start_review_worker=_start_review_worker,
+        ),
+    )
 
     return app

@@ -62,7 +62,7 @@ def test_local_traffic_excludes_direct_from_proxied_total(settings):
         settings.traffic_db_path,
         [
             (today.isoformat(), 1, "agy", "aicode.googleapis.com", "🇺🇸 美国 03", "AI", 1000, 2000),
-            (today.isoformat(), 0, "RustDesk", "10.19.127.218", "DIRECT", "DIRECT", 5000, 9000),
+            (today.isoformat(), 0, "RustDesk", "192.0.2.10", "DIRECT", "DIRECT", 5000, 9000),
         ],
     )
     rows, ok, err = read_local_traffic_rows(settings.traffic_db_path, today, today)
@@ -81,7 +81,7 @@ def test_local_traffic_excludes_direct_from_proxied_total(settings):
 
 
 def test_sync_remote_traffic_writes_cache_and_preserves_on_failure(tmp_path):
-    dest = tmp_path / "remote" / "24.04"
+    dest = tmp_path / "remote" / "gpu-server"
     today = date.today().isoformat()
     payload = {
         "rows": [
@@ -94,10 +94,10 @@ def test_sync_remote_traffic_writes_cache_and_preserves_on_failure(tmp_path):
         stdout = json.dumps(payload).encode("utf-8")
         stderr = b""
 
-    ok, err = sync_remote_traffic("24.04", dest, runner=lambda *a, **k: OkResult())
+    ok, err = sync_remote_traffic("gpu-server", dest, runner=lambda *a, **k: OkResult())
     assert ok and err == ""
     rows, avail, stale, synced_at, status_err = load_remote_cached_rows(
-        "24.04", dest, date.today(), date.today()
+        "gpu-server", dest, date.today(), date.today()
     )
     assert avail and not stale and synced_at and status_err == ""
     assert len(rows) == 1 and rows[0].process == "curl"
@@ -105,13 +105,13 @@ def test_sync_remote_traffic_writes_cache_and_preserves_on_failure(tmp_path):
     class FailResult:
         returncode = 255
         stdout = b""
-        stderr = b"ssh: connect to host 24.04: Connection timed out"
+        stderr = b"ssh: connect to host gpu-server: Connection timed out"
 
-    ok2, err2 = sync_remote_traffic("24.04", dest, runner=lambda *a, **k: FailResult())
-    assert not ok2 and "24.04" in err2
+    ok2, err2 = sync_remote_traffic("gpu-server", dest, runner=lambda *a, **k: FailResult())
+    assert not ok2 and "gpu-server" in err2
 
     rows2, avail2, stale2, synced_at2, status_err2 = load_remote_cached_rows(
-        "24.04", dest, date.today(), date.today()
+        "gpu-server", dest, date.today(), date.today()
     )
     assert avail2 and stale2
     assert synced_at2 == synced_at
@@ -122,7 +122,7 @@ def test_sync_remote_traffic_writes_cache_and_preserves_on_failure(tmp_path):
 def test_combined_aggregation_and_7d_trend(settings, monkeypatch):
     today = date(2026, 11, 24)
     yesterday = today - timedelta(days=1)
-    monkeypatch.setenv("ASSISTANT_REMOTE_TRAFFIC_HOSTS", "24.04")
+    monkeypatch.setenv("ASSISTANT_REMOTE_TRAFFIC_HOSTS", "gpu-server")
     settings = load_settings(env_file=Path("/nonexistent/.env"))
 
     seed_traffic_db(
@@ -164,7 +164,7 @@ def test_combined_aggregation_and_7d_trend(settings, monkeypatch):
     assert report.total == 20000
     assert report.upload == 3500
     assert report.download == 16500
-    assert [m.label for m in report.machines] == ["本机", "24.04"]
+    assert [m.label for m in report.machines] == ["本机", "gpu-server"]
     assert report.machines[0].total == 4000
     assert report.machines[0].pct == 20.0
     assert report.machines[1].total == 16000
@@ -183,11 +183,11 @@ def test_combined_aggregation_and_7d_trend(settings, monkeypatch):
     assert len(report.trend_7d) == 7
     assert report.trend_7d[-1].day == today.isoformat()
     assert report.trend_7d[-1].total == 20000
-    assert report.trend_7d[-1].by_machine == {"local": 4000, "24.04": 16000}
+    assert report.trend_7d[-1].by_machine == {"local": 4000, "gpu-server": 16000}
     assert report.trend_7d[-2].day == yesterday.isoformat()
     assert report.trend_7d[-2].total == 4000
 
     md = "\n".join(render_traffic_markdown(report))
     assert "## 代理流量" in md
-    assert "本机" in md and "24.04" in md
+    assert "本机" in md and "gpu-server" in md
     assert "aicode.googleapis.com" in md

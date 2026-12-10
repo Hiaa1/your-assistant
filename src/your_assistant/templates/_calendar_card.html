@@ -1,0 +1,146 @@
+{% import "_icons.html" as ui %}
+<section class="panel calendar-panel" data-card="calendar" data-selected="{{ calendar.selected_iso }}" data-today="{{ calendar.today_iso }}">
+  <div class="panel-head">
+    <h2>{{ ui.icon("calendar", 13) }} {% if calendar.is_today %}今日日程{% else %}{{ calendar.selected_label }}{% endif %}</h2>
+    <div class="panel-tools">
+      {% if not calendar.is_today %}
+      <button type="button" class="panel-link-btn" data-cal-date="{{ calendar.today_iso }}">回今天</button>
+      {% endif %}
+      {% if calendar.month_weeks %}
+      <button type="button" class="panel-link-btn" id="calendar-month-toggle" aria-expanded="false">{{ calendar.month_short }} ▾</button>
+      {% endif %}
+      <button type="button" id="calendar-refresh" class="panel-icon" title="刷新日程" aria-label="刷新日程">↻</button>
+    </div>
+  </div>
+
+  {% if calendar.error %}
+  <p class="cal-error">{{ calendar.error }}</p>
+  {% else %}
+  {% if calendar.week_days %}
+  <div class="cal-week" aria-label="本周日期">
+    <button type="button" class="cal-week-nav" data-cal-date="{{ calendar.prev_week }}" title="上一周" aria-label="上一周">‹</button>
+    <div class="cal-week-days">
+      {% for cell in calendar.week_days %}
+      <button
+        type="button"
+        class="cal-day-pill{% if cell.is_today %} is-today{% endif %}{% if cell.is_selected %} is-selected{% endif %}{% if cell.has_events %} has-events{% endif %}"
+        data-cal-date="{{ cell.iso }}"
+        {% if cell.is_selected %}aria-current="date"{% endif %}
+      >
+        <span class="cal-pill-wd">{{ cell.wd }}</span>
+        <span class="cal-pill-num">{{ cell.day }}</span>
+        <i class="cal-pill-dot" aria-hidden="true"></i>
+      </button>
+      {% endfor %}
+    </div>
+    <button type="button" class="cal-week-nav" data-cal-date="{{ calendar.next_week }}" title="下一周" aria-label="下一周">›</button>
+  </div>
+  {% endif %}
+
+  {% if calendar.month_weeks %}
+  <div class="cal-month-pop" id="calendar-month-pop" hidden>
+    <div class="cal-month-head">
+      <button type="button" class="cal-week-nav" data-cal-date="{{ calendar.prev_month }}" data-keep-month="1" aria-label="上个月">‹</button>
+      <span>{{ calendar.month_label }}</span>
+      <button type="button" class="cal-week-nav" data-cal-date="{{ calendar.next_month }}" data-keep-month="1" aria-label="下个月">›</button>
+    </div>
+    <div class="cal-month-grid">
+      <span class="cal-m-wd">一</span><span class="cal-m-wd">二</span><span class="cal-m-wd">三</span><span class="cal-m-wd">四</span><span class="cal-m-wd">五</span><span class="cal-m-wd">六</span><span class="cal-m-wd">日</span>
+      {% for week in calendar.month_weeks %}
+        {% for cell in week %}
+        <button
+          type="button"
+          class="cal-m-day{% if not cell.in_month %} is-out{% endif %}{% if cell.is_today %} is-today{% endif %}{% if cell.is_selected %} is-selected{% endif %}{% if cell.has_events %} has-events{% endif %}"
+          data-cal-date="{{ cell.iso }}"
+        >
+          <span>{{ cell.day }}</span>
+          {% if cell.has_events %}<i class="cal-m-dot" aria-hidden="true"></i>{% endif %}
+        </button>
+        {% endfor %}
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="cal-agenda">
+    {% if calendar.all_day_events %}
+    <ul class="cal-allday-list">
+      {% for ev in calendar.all_day_events %}
+      <li class="cal-allday-item cal-color-{{ ev.color }}" title="{{ ev.calendar }}">
+        <span class="cal-allday-title">{{ ev.title }}{% if ev.location %}<span class="cal-loc"> @ {{ ev.location }}</span>{% endif %}</span>
+        <span class="cal-allday-tag">全天</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    {% if calendar.timed_events %}
+    <ul class="cal-timed-list">
+      {% for ev in calendar.timed_events %}
+      <li class="cal-row cal-color-{{ ev.color }} cal-{{ ev.status }}{% if ev.highlight %} is-highlight{% endif %}" title="{{ ev.calendar }}">
+        <span class="cal-row-time">{{ ev.time_label }}</span>
+        <span class="cal-row-bar" aria-hidden="true"></span>
+        <span class="cal-row-main">
+          <span class="cal-row-title">{{ ev.title }}</span>
+          {% if ev.location %}<span class="cal-loc">@ {{ ev.location }}</span>{% endif %}
+        </span>
+        {% if ev.status_label %}<span class="cal-badge cal-badge-{{ ev.status }}">{{ ev.status_label }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    {% if not calendar.all_day_events and not calendar.timed_events %}
+    <p class="empty cal-empty">{% if calendar.is_today %}今天没有日程{% else %}这天没有日程{% endif %}</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if calendar.enabled %}
+  <div class="cal-foot">
+    <form method="post" action="/calendar/parse" class="cal-add-form" id="calendar-parse-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="selected_date" value="{{ calendar.selected_iso }}">
+      <input
+        type="text"
+        name="text"
+        class="cal-input"
+        placeholder="增/改/删日程：明天3点体检、把组会改到4点、取消跑步…"
+        autocomplete="off"
+        required
+      >
+      <button type="submit" class="cal-submit" title="解析自然语言日程">+</button>
+    </form>
+
+    <div class="cal-preview" id="calendar-preview" hidden>
+      <div class="cal-preview-info">
+        <span class="cal-pv-kind" data-pv-kind></span>
+        <span class="cal-pv-old" data-pv-old hidden></span>
+        <span class="cal-pv-date" data-pv-date></span>
+        <span class="cal-pv-time" data-pv-time></span>
+        <strong class="cal-pv-title" data-pv-title></strong>
+        <span class="cal-pv-loc" data-pv-loc hidden></span>
+      </div>
+      <form method="post" action="/calendar/apply" class="cal-preview-actions" id="calendar-confirm-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="op" value="add">
+        <input type="hidden" name="event_id" value="">
+        <input type="hidden" name="target_date" value="">
+        <input type="hidden" name="target_title" value="">
+        <input type="hidden" name="target_time_label" value="">
+        <input type="hidden" name="target_calendar" value="">
+        <input type="hidden" name="date" value="">
+        <input type="hidden" name="title" value="">
+        <input type="hidden" name="all_day" value="">
+        <input type="hidden" name="start_time" value="">
+        <input type="hidden" name="end_time" value="">
+        <input type="hidden" name="location" value="">
+        <button type="submit" class="cal-confirm-btn">写入</button>
+        <button type="button" class="cal-cancel-btn" data-cal-cancel aria-label="取消">×</button>
+      </form>
+    </div>
+
+    <p class="cal-feedback{% if feedback %} is-ok{% endif %}" id="calendar-feedback" aria-live="polite">{{ feedback or "" }}</p>
+  </div>
+  {% endif %}
+</section>

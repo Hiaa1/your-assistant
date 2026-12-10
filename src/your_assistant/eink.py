@@ -1,7 +1,7 @@
 """7.5 寸三色墨水屏（C2 像素风）数据快照、内容哈希去重与子进程推图桥接。
 
 设计要点：
-- `personal_agent` 保持零额外依赖（不引入 Pillow / bleak / lunardate）。
+- `your-assistant` 保持零额外依赖（不引入 Pillow / bleak / lunardate）。
 - 先在进程内组装快照并计算内容哈希；无变化直接跳过，零子进程、零蓝牙、零闪屏。
 - 有变化时通过单实例互斥锁调用 `screen_play/.venv/bin/python` 渲染并推送。
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import subprocess
 import threading
 from collections.abc import Callable, Sequence
@@ -26,8 +27,9 @@ from .mail import MailRepository
 from .models import Importance
 from .reminders import panel as reminder_panel
 from .reminders import plan as reminder_plan
-from .tasks import day_path, read_tasks
+from .tasks import Task, day_path, read_tasks, remaining_seconds
 from .weather import fetch_weather
+from .weather_icons import display_condition, weather_icon
 
 log = logging.getLogger("your-assistant.eink")
 
@@ -158,16 +160,64 @@ def _collect_mail(settings: Settings, today: date) -> dict[str, Any]:
         conn.close()
 
 
-def _collect_tasks(settings: Settings, today: date) -> list[dict[str, Any]]:
+def _format_minutes(minutes: int) -> str:
+    minutes = max(0, int(minutes))
+    if minutes <= 60:
+        return f"{minutes}m"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours}h{rest}m" if rest else f"{hours}h"
+
+
+def _task_live_spent_seconds(task: Task, now: datetime) -> int:
+    used = max(0, int(task.spent))
+    if not task.started_at:
+        return used
+    delta = max(0, int((now - task.started_at).total_seconds()))
+    if task.counting_up:
+        return used + delta
+    return min(task.total_seconds, used + delta)
+
+
+def _task_timing(task: Task, now: datetime) -> tuple[str, int, int]:
+    spent_secs = _task_live_spent_seconds(task, now)
+    spent_min = max(1, spent_secs // 60) if spent_secs > 0 else 0
+    rem_secs = 0 if task.done else remaining_seconds(task, now)
+    rem_min = math.ceil(rem_secs / 60) if rem_secs > 0 else 0
+    running = bool(task.started_at and not task.done)
+
+    if task.done:
+        badge = f"用{_format_minutes(spent_min)}" if spent_min > 0 else ""
+    elif running and task.counting_up:
+        badge = f"已{_format_minutes(spent_min)}"
+    elif running:
+        badge = f"剩{_format_minutes(rem_min)}"
+    elif spent_secs >= task.total_seconds:
+        badge = f"已{_format_minutes(spent_min)}"
+    elif spent_secs > 0:
+        badge = f"剩{_format_minutes(rem_min)}"
+    else:
+        badge = f"剩{_format_minutes(task.minutes)}" if task.minutes > 0 else ""
+
+    return badge, spent_min, rem_min
+
+
+def _collect_tasks(settings: Settings, today: date, *, now: datetime) -> list[dict[str, Any]]:
     data = read_tasks(day_path(settings.vault_dir, today.isoformat()), today.isoformat())
     result: list[dict[str, Any]] = []
     for task in data.tasks:
+        running = bool(task.started_at and not task.done)
+        badge, spent_min, rem_min = _task_timing(task, now)
         result.append(
             {
                 "title": task.title,
                 "done": task.done,
                 "minutes": task.minutes,
-                "urgent": bool(task.started_at and not task.done),
+                "spent_minutes": spent_min,
+                "remaining_minutes": rem_min,
+                "counting_up": task.counting_up,
+                "running": running,
+                "urgent": running,
+                "badge": badge,
             }
         )
     return result
@@ -176,12 +226,15 @@ def _collect_tasks(settings: Settings, today: date) -> list[dict[str, Any]]:
 def _normalize_weather(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     if not raw or raw.get("temp") is None:
         return None
+    desc = display_condition(str(raw.get("desc") or ""), raw.get("cloud"))
     return {
         "temp": int(raw["temp"]),
         "low": int(raw["low"]) if raw.get("low") is not None else None,
         "high": int(raw["high"]) if raw.get("high") is not None else None,
-        "desc": str(raw.get("desc") or ""),
-        "icon": str(raw.get("icon") or "cloud"),
+        "desc": desc,
+        "icon": weather_icon(
+            desc, raw.get("eink_icon") or raw.get("icon") or "unknown", bool(raw.get("night"))
+        ),
     }
 
 
@@ -245,13 +298,15 @@ def build_snapshot(
     settings: Settings,
     day: date | None = None,
     *,
+    now: datetime | None = None,
     calendar_events: Sequence[dict[str, Any]] | None = None,
     weather: Any = _UNSET,
     include_weather: bool = True,
 ) -> dict[str, Any]:
     """收集墨水屏 C2 画面所需的全部确定性数据（不含电池电压，避免抖动触发重刷）。"""
     tz = ZoneInfo(settings.timezone)
-    today = day or datetime.now(tz).date()
+    ref_now = now.astimezone(tz) if now is not None else datetime.now(tz)
+    today = day or ref_now.date()
 
     if weather is _UNSET:
         weather_data = _fetch_weather_with_cache(settings) if include_weather else None
@@ -267,7 +322,7 @@ def build_snapshot(
         "date": today.isoformat(),
         "weather": weather_data,
         "events": events,
-        "tasks": _collect_tasks(settings, today),
+        "tasks": _collect_tasks(settings, today, now=ref_now),
         "mail": _collect_mail(settings, today),
         "review": _latest_review(settings.vault_dir, today),
     }

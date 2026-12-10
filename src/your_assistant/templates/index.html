@@ -29,6 +29,8 @@
   <div id="task-editor-host" hidden>{% include "_tasks_editor.html" %}</div>
 </section>
 
+{% include "_calendar_card.html" %}
+
   {% include "_mail_card.html" %}
 
   <div class="widget" data-card="review">
@@ -907,7 +909,7 @@
   });
 })();
 
-// 今日流量卡片：自动刷新、手动同步 2404、详情弹窗
+// 今日流量卡片：自动刷新、手动同步远端、详情弹窗
 (() => {
   const board = document.getElementById("dashboard");
   const modal = document.getElementById("traffic-modal");
@@ -995,6 +997,273 @@
       loadDetail(link.getAttribute("href"));
     });
   }
+})();
+
+// 今日日程卡片：Mac 一周条 + 按需展开月历 + 自然语言预览确认
+(() => {
+  const board = document.getElementById("dashboard");
+  if (!board) return;
+
+  const currentCard = () => board.querySelector('[data-card="calendar"]');
+
+  const replaceCard = (html, keepMonth = false) => {
+    const card = currentCard();
+    if (!card || !html) return;
+    card.outerHTML = html;
+    if (keepMonth) {
+      const pop = board.querySelector('[data-card="calendar"] #calendar-month-pop');
+      const btn = board.querySelector('[data-card="calendar"] #calendar-month-toggle');
+      if (pop) pop.hidden = false;
+      if (btn) btn.setAttribute("aria-expanded", "true");
+    }
+  };
+
+  const isBusy = () => {
+    const card = currentCard();
+    if (!card) return false;
+    const input = card.querySelector(".cal-input");
+    const preview = card.querySelector("#calendar-preview");
+    const pop = card.querySelector("#calendar-month-pop");
+    if (preview && !preview.hidden) return true;
+    if (pop && !pop.hidden) return true;
+    if (!input) return false;
+    return document.activeElement === input || input.value.trim().length > 0;
+  };
+
+  const loadDate = async (isoDate, force = false, keepMonth = false) => {
+    if (!force && isBusy()) return;
+    const card = currentCard();
+    const target = isoDate || (card ? card.dataset.selected : "");
+    const url = target ? "/api/calendar/today?date=" + encodeURIComponent(target) : "/api/calendar/today";
+    try {
+      const response = await fetch(url);
+      const data = await response.json();
+      if (data.ok) replaceCard(data.html, keepMonth);
+    } catch (error) {
+      /* 下一轮再试 */
+    }
+  };
+
+  const hidePreview = (focusInput = false) => {
+    const card = currentCard();
+    if (!card) return;
+    const preview = card.querySelector("#calendar-preview");
+    if (preview) preview.hidden = true;
+    if (focusInput) {
+      const input = card.querySelector(".cal-input");
+      if (input) input.focus();
+    }
+  };
+
+  const showPreview = (parsed) => {
+    const card = currentCard();
+    if (!card) return;
+    const preview = card.querySelector("#calendar-preview");
+    const form = card.querySelector("#calendar-confirm-form");
+    if (!preview || !form) return;
+
+    const kind = parsed.action || "add";
+    preview.className = "cal-preview is-" + kind;
+
+    const kindEl = preview.querySelector("[data-pv-kind]");
+    const oldEl = preview.querySelector("[data-pv-old]");
+    const dateEl = preview.querySelector("[data-pv-date]");
+    const timeEl = preview.querySelector("[data-pv-time]");
+    const titleEl = preview.querySelector("[data-pv-title]");
+    const locEl = preview.querySelector("[data-pv-loc]");
+    const confirmBtn = form.querySelector(".cal-confirm-btn");
+
+    if (kind === "delete") {
+      kindEl.textContent = "删除";
+      oldEl.textContent = "";
+      oldEl.hidden = true;
+      dateEl.textContent = parsed.target_date_label || parsed.date_label || parsed.date;
+      timeEl.textContent = parsed.target_time_label || parsed.time_label || "";
+      titleEl.textContent = parsed.target_title || parsed.title || "";
+      locEl.textContent = parsed.target_calendar ? "(" + parsed.target_calendar + ")" : "";
+      locEl.hidden = !parsed.target_calendar;
+      if (confirmBtn) confirmBtn.textContent = "确认删除";
+    } else if (kind === "update") {
+      kindEl.textContent = "修改";
+      const oldSummary = [parsed.target_date_label, parsed.target_time_label, parsed.target_title]
+        .filter(Boolean)
+        .join(" ");
+      oldEl.textContent = oldSummary ? oldSummary + " →" : "";
+      oldEl.hidden = !oldSummary;
+      dateEl.textContent = parsed.date_label || parsed.date;
+      timeEl.textContent = parsed.time_label || (parsed.all_day ? "全天" : "");
+      titleEl.textContent = parsed.title || "";
+      locEl.textContent = parsed.location ? "@ " + parsed.location : "";
+      locEl.hidden = !parsed.location;
+      if (confirmBtn) confirmBtn.textContent = "确认修改";
+    } else {
+      kindEl.textContent = "新增";
+      oldEl.textContent = "";
+      oldEl.hidden = true;
+      dateEl.textContent = parsed.date_label || parsed.date;
+      timeEl.textContent = parsed.time_label || (parsed.all_day ? "全天" : "");
+      titleEl.textContent = parsed.title || "";
+      locEl.textContent = parsed.location ? "@ " + parsed.location : "";
+      locEl.hidden = !parsed.location;
+      if (confirmBtn) confirmBtn.textContent = "写入";
+    }
+
+    form.elements.op.value = kind;
+    form.elements.event_id.value = parsed.event_id || "";
+    form.elements.target_date.value = parsed.target_date || "";
+    form.elements.target_title.value = parsed.target_title || "";
+    form.elements.target_time_label.value = parsed.target_time_label || "";
+    form.elements.target_calendar.value = parsed.target_calendar || "";
+    form.elements.date.value = parsed.date || "";
+    form.elements.title.value = parsed.title || "";
+    form.elements.all_day.value = parsed.all_day ? "true" : "false";
+    form.elements.start_time.value = parsed.start_time || "";
+    form.elements.end_time.value = parsed.end_time || "";
+    form.elements.location.value = parsed.location || "";
+
+    preview.hidden = false;
+    if (confirmBtn) confirmBtn.focus();
+  };
+
+  setInterval(() => loadDate("", false), 60000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) loadDate("", false);
+  });
+
+  board.addEventListener("input", (event) => {
+    if (event.target.matches('[data-card="calendar"] .cal-input')) {
+      hidePreview(false);
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const preview = board.querySelector('[data-card="calendar"] #calendar-preview');
+    if (preview && !preview.hidden) hidePreview(true);
+    const pop = board.querySelector('[data-card="calendar"] #calendar-month-pop');
+    if (pop && !pop.hidden) pop.hidden = true;
+  });
+
+  board.addEventListener("click", async (event) => {
+    const monthToggle = event.target.closest("#calendar-month-toggle");
+    if (monthToggle) {
+      const pop = currentCard()?.querySelector("#calendar-month-pop");
+      if (pop) {
+        pop.hidden = !pop.hidden;
+        monthToggle.setAttribute("aria-expanded", String(!pop.hidden));
+      }
+      return;
+    }
+    const cancelBtn = event.target.closest("[data-cal-cancel]");
+    if (cancelBtn) {
+      hidePreview(true);
+      return;
+    }
+    const dateBtn = event.target.closest("[data-cal-date]");
+    if (dateBtn) {
+      dateBtn.disabled = true;
+      await loadDate(dateBtn.dataset.calDate, true, dateBtn.dataset.keepMonth === "1");
+      return;
+    }
+    const refreshBtn = event.target.closest("#calendar-refresh");
+    if (!refreshBtn) return;
+    refreshBtn.disabled = true;
+    await loadDate("", true);
+    const current = board.querySelector("#calendar-refresh");
+    if (current) current.disabled = false;
+  });
+
+  board.addEventListener("submit", async (event) => {
+    const parseForm = event.target.closest("#calendar-parse-form");
+    if (parseForm) {
+      event.preventDefault();
+      const input = parseForm.querySelector(".cal-input");
+      const submitBtn = parseForm.querySelector(".cal-submit");
+      const feedback = currentCard()?.querySelector("#calendar-feedback");
+      const raw = input ? input.value.trim() : "";
+      if (!raw) return;
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "…";
+      }
+      if (feedback) {
+        feedback.className = "cal-feedback";
+        feedback.textContent = "";
+      }
+      try {
+        const body = new URLSearchParams(new FormData(parseForm));
+        body.set("text", raw);
+        const response = await fetch(parseForm.action, {
+          method: "POST",
+          headers: {
+            "X-Requested-With": "fetch",
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body,
+        });
+        const data = await response.json();
+        if (response.ok && data.ok && data.parsed) {
+          showPreview(data.parsed);
+        } else if (feedback) {
+          feedback.className = "cal-feedback is-err";
+          feedback.textContent = data.error || "日程解析失败";
+        }
+      } catch (error) {
+        if (feedback) {
+          feedback.className = "cal-feedback is-err";
+          feedback.textContent = "网络异常，请稍后重试";
+        }
+      }
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "+";
+      }
+      return;
+    }
+
+    const confirmForm = event.target.closest("#calendar-confirm-form");
+    if (!confirmForm) return;
+    event.preventDefault();
+    const confirmBtn = confirmForm.querySelector(".cal-confirm-btn");
+    const prevLabel = confirmBtn ? confirmBtn.textContent : "写入";
+    const feedback = currentCard()?.querySelector("#calendar-feedback");
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "…";
+    }
+    try {
+      const targetUrl = confirmForm.getAttribute("action") || "/calendar/apply";
+      const response = await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          "X-Requested-With": "fetch",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams(new FormData(confirmForm)),
+      });
+      const data = await response.json();
+      if (response.ok && data.ok) {
+        replaceCard(data.html);
+        const nextInput = board.querySelector('[data-card="calendar"] .cal-input');
+        if (nextInput) nextInput.focus();
+        return;
+      }
+      if (feedback) {
+        feedback.className = "cal-feedback is-err";
+        feedback.textContent = data.error || "写入日历失败";
+      }
+    } catch (error) {
+      if (feedback) {
+        feedback.className = "cal-feedback is-err";
+        feedback.textContent = "网络异常，请稍后重试";
+      }
+    }
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = prevLabel;
+    }
+  });
 })();
 </script>
 {% endblock %}

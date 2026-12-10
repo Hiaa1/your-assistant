@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
 
 from your_assistant.config import load_settings
 from your_assistant.db import connect, migrate
+from your_assistant.macos_calendar import CalendarError
 from your_assistant.mail import MailRepository
 from your_assistant.models import (
+    CalendarEvent,
     Category,
     Classification,
     Importance,
@@ -20,6 +23,133 @@ from your_assistant.models import (
 from your_assistant.web import create_app
 
 CSRF_RE = re.compile(r'name="csrf" value="([^"]+)"')
+
+
+class _MemoryCalendarStore:
+    def __init__(self, tz_name: str = "Asia/Shanghai") -> None:
+        self.tz = ZoneInfo(tz_name)
+        self.events: list[CalendarEvent] = []
+        self.calls: list[dict] = []
+
+    def list_events(self, day: date, days: int = 1) -> list[CalendarEvent]:
+        return list(self.events)
+
+    def upsert_event(
+        self,
+        *,
+        calendar_name: str,
+        title: str,
+        day: date,
+        start_time: str = "",
+        end_time: str = "",
+        all_day: bool = False,
+        location: str = "",
+        notes: str = "",
+        sync_key: str = "",
+    ) -> CalendarEvent:
+        self.calls.append(
+            {
+                "calendar_name": calendar_name,
+                "title": title,
+                "day": day.isoformat(),
+                "start_time": start_time,
+                "end_time": end_time,
+                "all_day": all_day,
+                "location": location,
+                "notes": notes,
+                "sync_key": sync_key,
+            }
+        )
+        sh, sm = (int(p) for p in start_time.split(":")) if start_time else (0, 0)
+        eh, em = (int(p) for p in end_time.split(":")) if end_time else (sh, sm)
+        ev = CalendarEvent(
+            id=f"ev-{len(self.events) + 1}",
+            calendar=calendar_name,
+            title=title,
+            start=datetime(day.year, day.month, day.day, sh, sm, tzinfo=self.tz),
+            end=datetime(day.year, day.month, day.day, eh, em, tzinfo=self.tz),
+            all_day=all_day,
+            location=location,
+            notes=notes,
+        )
+        self.events.append(ev)
+        return ev
+
+    def update_event(
+        self,
+        *,
+        event_id: str,
+        occurrence_day: date | None = None,
+        title: str,
+        day: date,
+        start_time: str = "",
+        end_time: str = "",
+        all_day: bool = False,
+        location: str = "",
+    ) -> CalendarEvent:
+        self.calls.append(
+            {
+                "op": "update",
+                "event_id": event_id,
+                "occurrence_day": occurrence_day.isoformat() if occurrence_day else "",
+                "title": title,
+                "day": day.isoformat(),
+                "start_time": start_time,
+                "end_time": end_time,
+                "all_day": all_day,
+                "location": location,
+            }
+        )
+        for idx, old in enumerate(self.events):
+            if old.id == event_id:
+                sh, sm = (int(p) for p in start_time.split(":")) if start_time else (0, 0)
+                eh, em = (int(p) for p in end_time.split(":")) if end_time else (sh, sm)
+                updated = CalendarEvent(
+                    id=old.id,
+                    calendar=old.calendar,
+                    title=title,
+                    start=datetime(day.year, day.month, day.day, sh, sm, tzinfo=self.tz),
+                    end=datetime(day.year, day.month, day.day, eh, em, tzinfo=self.tz),
+                    all_day=all_day,
+                    location=location,
+                    notes=old.notes,
+                )
+                self.events[idx] = updated
+                return updated
+        raise CalendarError("事件不存在")
+
+    def delete_event(
+        self,
+        *,
+        event_id: str,
+        occurrence_day: date | None = None,
+    ) -> bool:
+        self.calls.append(
+            {
+                "op": "delete",
+                "event_id": event_id,
+                "occurrence_day": occurrence_day.isoformat() if occurrence_day else "",
+            }
+        )
+        for idx, old in enumerate(self.events):
+            if old.id == event_id:
+                self.events.pop(idx)
+                return True
+        raise CalendarError("事件不存在")
+
+
+class _FailingCalendarStore:
+    def list_events(self, day: date, days: int = 1) -> list[CalendarEvent]:
+        raise CalendarError("未获得 macOS 日历访问权限")
+
+    def upsert_event(self, **kwargs) -> CalendarEvent:
+        raise CalendarError("未获得 macOS 日历访问权限")
+
+    def update_event(self, **kwargs) -> CalendarEvent:
+        raise CalendarError("未获得 macOS 日历访问权限")
+
+    def delete_event(self, **kwargs) -> bool:
+        raise CalendarError("未获得 macOS 日历访问权限")
 
 
 def message(
@@ -97,7 +227,9 @@ def web(settings, monkeypatch):
         "# 课程通知\n\n报名截止时间为 11 月 20 日，请在教务系统提交材料。\n", encoding="utf-8"
     )
     connection.close()
-    client = TestClient(create_app(settings))
+    cal_store = _MemoryCalendarStore(settings.timezone)
+    client = TestClient(create_app(settings, calendar_store=cal_store))
+    client.calendar_store = cal_store  # type: ignore[attr-defined]
     return client, settings
 
 
@@ -330,3 +462,235 @@ def test_dashboard_and_traffic_endpoints(web, monkeypatch):
     )
     assert ok_refresh.status_code == 200
     assert ok_refresh.json()["ok"] is True
+
+
+def test_calendar_card_displays_events_and_adds_timed_and_all_day(web):
+    client, settings = web
+    cal_store: _MemoryCalendarStore = client.calendar_store  # type: ignore[attr-defined]
+    tz = ZoneInfo(settings.timezone)
+    today = datetime.now(tz).date()
+    cal_store.events.extend(
+        [
+            CalendarEvent(
+                id="native-1",
+                calendar="工作",
+                title="导师讨论",
+                start=datetime(today.year, today.month, today.day, 14, 0, tzinfo=tz),
+                end=datetime(today.year, today.month, today.day, 15, 0, tzinfo=tz),
+                all_day=False,
+                location="204",
+            ),
+            CalendarEvent(
+                id="native-2",
+                calendar="个人",
+                title="体检预约日",
+                start=datetime(today.year, today.month, today.day, 0, 0, tzinfo=tz),
+                end=datetime(today.year, today.month, today.day, 0, 0, tzinfo=tz),
+                all_day=True,
+            ),
+        ]
+    )
+
+    login(client)
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "今日日程" in home.text
+    assert "体检预约日" in home.text
+    assert "导师讨论" in home.text
+    assert "14:00–15:00" in home.text
+    assert "cal-week" in home.text
+    assert "calendar-month-pop" in home.text
+    assert "/calendar/parse" in home.text
+    assert 'name="action"' not in home.text  # 防止 DOM 遮蔽 form.action
+    # 全天事件排在时段事件前
+    assert home.text.index("体检预约日") < home.text.index("导师讨论")
+
+    csrf = csrf_of(client)
+    headers = {"X-Requested-With": "fetch"}
+
+    # 缺少 CSRF 拒绝
+    no_csrf = client.post("/calendar/add", data={"text": "16:00 组会"}, headers=headers)
+    assert no_csrf.status_code == 400
+    assert client.post("/calendar/parse", data={"text": "明天下午3点开会"}).status_code == 400
+    # 空输入拒绝
+    empty_res = client.post("/calendar/add", data={"csrf": csrf, "text": "   "}, headers=headers)
+    assert empty_res.status_code == 400
+    assert client.post("/calendar/parse", data={"csrf": csrf, "text": "  "}).status_code == 400
+
+    # 1) 自然语言解析预览（跨天 + 时段 + 地点），不立即写入
+    tomorrow = today + timedelta(days=1)
+    parsed_res = client.post(
+        "/calendar/parse",
+        data={"csrf": csrf, "text": "明天下午3点半开组会1小时 @204"},
+        headers=headers,
+    )
+    assert parsed_res.status_code == 200
+    parsed = parsed_res.json()["parsed"]
+    assert parsed["date"] == tomorrow.isoformat()
+    assert parsed["start_time"] == "15:30"
+    assert parsed["end_time"] == "16:30"
+    assert parsed["location"] == "204"
+    assert parsed["all_day"] is False
+    assert cal_store.calls == []  # 预览阶段绝不写入日历
+
+    # 2) 预览确认后写入（并自动切换到对应日期展示）
+    confirmed_res = client.post(
+        "/calendar/add",
+        data={
+            "csrf": csrf,
+            "date": parsed["date"],
+            "title": parsed["title"],
+            "all_day": "false",
+            "start_time": parsed["start_time"],
+            "end_time": parsed["end_time"],
+            "location": parsed["location"],
+        },
+        headers=headers,
+    )
+    assert confirmed_res.status_code == 200
+    p_conf = confirmed_res.json()
+    assert p_conf["ok"] is True
+    assert p_conf["selected_iso"] == tomorrow.isoformat()
+    assert "15:30–16:30" in p_conf["html"]
+    assert "204" in p_conf["html"]
+
+    # 3) 兼容直接提交自然语言/旧格式（未说结束时间 -> 纯时间点）
+    res1 = client.post("/calendar/add", data={"csrf": csrf, "text": "16:00 组会"}, headers=headers)
+    assert res1.status_code == 200
+    assert "16:00" in res1.json()["html"]
+    assert "16:00–16:30" not in res1.json()["html"]
+    assert "已加入" in res1.json()["html"]
+
+    res2 = client.post(
+        "/calendar/add", data={"csrf": csrf, "text": "17:00-18:30 评审"}, headers=headers
+    )
+    assert res2.status_code == 200
+    assert "17:00–18:30" in res2.json()["html"]
+
+    res3 = client.post("/calendar/add", data={"csrf": csrf, "text": "取快递"}, headers=headers)
+    assert res3.status_code == 200
+    assert "取快递" in res3.json()["html"]
+
+    assert len(cal_store.calls) == 4
+    assert cal_store.calls[0]["day"] == tomorrow.isoformat()
+    assert cal_store.calls[0]["start_time"] == "15:30"
+    assert cal_store.calls[0]["end_time"] == "16:30"
+    assert cal_store.calls[0]["location"] == "204"
+    assert cal_store.calls[1]["start_time"] == "16:00"
+    assert cal_store.calls[1]["end_time"] == ""
+    assert cal_store.calls[2]["start_time"] == "17:00"
+    assert cal_store.calls[2]["end_time"] == "18:30"
+    assert cal_store.calls[3]["all_day"] is True
+    assert cal_store.calls[3]["title"] == "取快递"
+
+    # 4) 自然语言修改：解析预览（不修改）-> /calendar/apply 确认修改
+    upd_parse = client.post(
+        "/calendar/parse",
+        data={
+            "csrf": csrf,
+            "selected_date": today.isoformat(),
+            "text": "把导师讨论改到明天下午4点",
+        },
+        headers=headers,
+    )
+    assert upd_parse.status_code == 200
+    upd_info = upd_parse.json()["parsed"]
+    assert upd_info["action"] == "update"
+    assert upd_info["event_id"] == "native-1"
+    assert upd_info["date"] == tomorrow.isoformat()
+    assert upd_info["start_time"] == "16:00"
+    assert upd_info["end_time"] == ""
+
+    # 无 CSRF 拒绝 apply
+    no_csrf_apply = client.post(
+        "/calendar/apply", data={"action": "delete", "event_id": "native-1"}
+    )
+    assert no_csrf_apply.status_code == 400
+
+    upd_apply = client.post(
+        "/calendar/apply",
+        data={
+            "csrf": csrf,
+            "op": "update",
+            "event_id": upd_info["event_id"],
+            "target_date": upd_info["target_date"],
+            "target_title": upd_info["target_title"],
+            "date": upd_info["date"],
+            "title": upd_info["title"],
+            "all_day": "false",
+            "start_time": upd_info["start_time"],
+            "end_time": upd_info["end_time"],
+            "location": upd_info["location"],
+        },
+        headers=headers,
+    )
+    assert upd_apply.status_code == 200
+    assert "已修改为" in upd_apply.json()["html"]
+    assert "导师讨论" in upd_apply.json()["html"]
+
+    # 5) 自然语言删除：解析预览（不删除）-> /calendar/apply 确认删除
+    del_parse = client.post(
+        "/calendar/parse",
+        data={"csrf": csrf, "selected_date": today.isoformat(), "text": "取消体检预约日"},
+        headers=headers,
+    )
+    assert del_parse.status_code == 200
+    del_info = del_parse.json()["parsed"]
+    assert del_info["action"] == "delete"
+    assert del_info["event_id"] == "native-2"
+    assert any(ev.id == "native-2" for ev in cal_store.events)
+
+    del_apply = client.post(
+        "/calendar/apply",
+        data={
+            "csrf": csrf,
+            "action": "delete",
+            "event_id": del_info["event_id"],
+            "target_date": del_info["target_date"],
+            "target_title": del_info["target_title"],
+            "target_time_label": del_info["target_time_label"],
+            "target_calendar": del_info["target_calendar"],
+            "date": del_info["date"],
+            "title": del_info["title"],
+        },
+        headers=headers,
+    )
+    assert del_apply.status_code == 200
+    assert "已删除" in del_apply.json()["html"]
+    assert all(ev.id != "native-2" for ev in cal_store.events)
+
+    # 切换日期接口：今天剩 3 条（组会/评审/取快递），明天有 2 条（开组会/导师讨论）
+    api_today = client.get("/api/calendar/today")
+    assert api_today.status_code == 200
+    assert len(api_today.json()["events"]) == 3
+
+    api_tomorrow = client.get("/api/calendar/today", params={"date": tomorrow.isoformat()})
+    assert api_tomorrow.status_code == 200
+    assert api_tomorrow.json()["selected_iso"] == tomorrow.isoformat()
+    assert len(api_tomorrow.json()["timed_events"]) == 2
+    assert "回今天" in api_tomorrow.json()["html"]
+
+
+def test_calendar_error_degrades_gracefully(settings, monkeypatch):
+    monkeypatch.setenv("ASSISTANT_PASSWORD", "test-pass")
+    settings = load_settings(env_file=Path("/nonexistent/.env"))
+    conn = connect(settings.db_path)
+    migrate(conn)
+    conn.close()
+
+    client = TestClient(create_app(settings, calendar_store=_FailingCalendarStore()))
+    login(client)
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "未获得 macOS 日历访问权限" in home.text
+
+    csrf = csrf_of(client)
+    res = client.post(
+        "/calendar/add",
+        data={"csrf": csrf, "text": "14:00 组会"},
+        headers={"X-Requested-With": "fetch"},
+    )
+    assert res.status_code == 502
+    assert res.json()["ok"] is False
+    assert "权限" in res.json()["error"]

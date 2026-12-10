@@ -5,9 +5,9 @@ Render the 800x480 3-color (Black/White/Red) personal assistant dashboard for th
 `screen_play/host/epd_ble.py`.
 
 Usage:
-    ~/fffile/robotics/screen_play/.venv/bin/python scripts/render_eink_c2.py \
+    ~/screen_play/.venv/bin/python scripts/render_eink_c2.py \
         --snapshot data/eink_snapshot.json --dry-run --out data/eink_latest.png
-    ~/fffile/robotics/screen_play/.venv/bin/python scripts/render_eink_c2.py \
+    ~/screen_play/.venv/bin/python scripts/render_eink_c2.py \
         --snapshot data/eink_snapshot.json --address A4:C1:38:XX:XX:XX --out data/eink_latest.png
 """
 
@@ -27,13 +27,17 @@ from typing import Any
 from lunardate import LunarDate
 from PIL import Image, ImageDraw, ImageFont
 
+# The BLE driver runs this script in its own Python environment.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from your_assistant.weather_icons import ICON_DIR, display_condition, weather_icon  # noqa: E402
+
 EPD_WIDTH = 800
 EPD_HEIGHT = 480
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
 RED = (210, 30, 30)
 
-DEFAULT_DRIVER_DIR = os.path.expanduser("~/fffile/robotics/screen_play/host")
+DEFAULT_DRIVER_DIR = os.path.expanduser("~/screen_play/host")
 DEFAULT_ZPIX_PATH = str(
     Path(__file__).resolve().parents[1]
     / "src"
@@ -41,6 +45,14 @@ DEFAULT_ZPIX_PATH = str(
     / "static"
     / "fonts"
     / "zpix.woff2"
+)
+DEFAULT_BODY_FONT_PATH = str(
+    Path(__file__).resolve().parents[1]
+    / "src"
+    / "your_assistant"
+    / "static"
+    / "fonts"
+    / "ChillBitmap_16px.ttf"
 )
 HELVETICA_NEUE_PATH = "/System/Library/Fonts/HelveticaNeue.ttc"
 
@@ -118,8 +130,6 @@ EN_MONTHS_SHORT = [
 EN_WEEKDAYS_SHORT = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 
 WEATHER_ZH_FALLBACK: dict[str, str] = {
-    "smoky haze": "轻霾",
-    "haze": "霾",
     "mist": "薄雾",
     "fog": "雾",
     "clear": "晴",
@@ -185,117 +195,167 @@ _SOLAR_TERMS_21C: list[tuple[int, str, float]] = [
     (12, "冬至", 21.94),
 ]
 
-# Chunky 7x9 8-bit pixel numerals for Hero Date '02'
+# Handcrafted 10x14 8-bit pixel numerals for Hero Date (50x70px at cell=5)
 BLOCK_DIGITS: dict[str, list[str]] = {
     "0": [
-        ".#####.",
-        "#######",
-        "##...##",
-        "##...##",
-        "##...##",
-        "##...##",
-        "##...##",
-        "#######",
-        ".#####.",
+        "..######..",
+        ".########.",
+        "##########",
+        "###....###",
+        "###....###",
+        "###....###",
+        "###....###",
+        "###....###",
+        "###....###",
+        "###....###",
+        "###....###",
+        "##########",
+        ".########.",
+        "..######..",
     ],
     "1": [
-        "..###..",
-        ".####..",
-        "#####..",
-        "..###..",
-        "..###..",
-        "..###..",
-        "..###..",
-        "#######",
-        "#######",
+        "...####...",
+        "..#####...",
+        ".######...",
+        ".######...",
+        "...####...",
+        "...####...",
+        "...####...",
+        "...####...",
+        "...####...",
+        "...####...",
+        "...####...",
+        "##########",
+        "##########",
+        "##########",
     ],
     "2": [
-        ".#####.",
-        "#######",
-        "##...##",
-        "....###",
-        "..####.",
-        ".####..",
-        "###....",
-        "#######",
-        "#######",
+        "..######..",
+        ".########.",
+        "##########",
+        "###....###",
+        "###....###",
+        ".......###",
+        ".....####.",
+        "...#####..",
+        "..#####...",
+        ".#####....",
+        "####......",
+        "##########",
+        "##########",
+        "##########",
     ],
     "3": [
-        ".#####.",
-        "#######",
-        ".....##",
-        "..####.",
-        "..####.",
-        ".....##",
-        "##...##",
-        "#######",
-        ".#####.",
+        "..######..",
+        ".########.",
+        "##########",
+        "###....###",
+        ".......###",
+        ".......###",
+        "...######.",
+        "...######.",
+        ".......###",
+        ".......###",
+        "###....###",
+        "##########",
+        ".########.",
+        "..######..",
     ],
     "4": [
-        "...###.",
-        "..####.",
-        ".##.##.",
-        "##..##.",
-        "#######",
-        "#######",
-        "....##.",
-        "....##.",
-        "....##.",
+        ".....####.",
+        "....#####.",
+        "...######.",
+        "..##..###.",
+        ".##...###.",
+        "###...###.",
+        "###...###.",
+        "###...###.",
+        "##########",
+        "##########",
+        "......###.",
+        "......###.",
+        "......###.",
+        "......###.",
     ],
     "5": [
-        "#######",
-        "#######",
-        "##.....",
-        "######.",
-        ".######",
-        ".....##",
-        "##...##",
-        "#######",
-        ".#####.",
+        "##########",
+        "##########",
+        "###.......",
+        "###.......",
+        "###.......",
+        "########..",
+        "#########.",
+        ".......###",
+        ".......###",
+        ".......###",
+        "###....###",
+        "##########",
+        ".########.",
+        "..######..",
     ],
     "6": [
-        ".#####.",
-        "#######",
-        "##.....",
-        "######.",
-        "#######",
-        "##...##",
-        "##...##",
-        "#######",
-        ".#####.",
+        "...######.",
+        "..########",
+        ".#########",
+        "###.......",
+        "###.......",
+        "###.......",
+        "#########.",
+        "##########",
+        "###....###",
+        "###....###",
+        "###....###",
+        "##########",
+        ".########.",
+        "..######..",
     ],
     "7": [
-        "#######",
-        "#######",
-        "##..###",
-        "...###.",
-        "..###..",
-        "..##...",
-        "..##...",
-        "..##...",
-        "..##...",
+        "##########",
+        "##########",
+        "##.....###",
+        "......###.",
+        ".....###..",
+        "....###...",
+        "...###....",
+        "...###....",
+        "...###....",
+        "...###....",
+        "...###....",
+        "...###....",
+        "...###....",
+        "...###....",
     ],
     "8": [
-        ".#####.",
-        "#######",
-        "##...##",
-        ".#####.",
-        ".#####.",
-        "##...##",
-        "##...##",
-        "#######",
-        ".#####.",
+        "..######..",
+        ".########.",
+        "##########",
+        "###....###",
+        "###....###",
+        "###....###",
+        ".########.",
+        ".########.",
+        "###....###",
+        "###....###",
+        "###....###",
+        "##########",
+        ".########.",
+        "..######..",
     ],
     "9": [
-        ".#####.",
-        "#######",
-        "##...##",
-        "#######",
-        ".######",
-        ".....##",
-        "##...##",
-        "#######",
-        ".#####.",
+        "..######..",
+        ".########.",
+        "##########",
+        "###....###",
+        "###....###",
+        "###....###",
+        "##########",
+        ".#########",
+        ".......###",
+        ".......###",
+        ".......###",
+        "#########.",
+        "########..",
+        ".######...",
     ],
 }
 
@@ -305,6 +365,7 @@ class FontCache:
         self.font_path = font_path
         self._resolved: str | None = None
         self._cache: dict[int, ImageFont.FreeTypeFont] = {}
+        self._body_cache: dict[int, ImageFont.FreeTypeFont] = {}
         self._header_bold_cache: dict[int, ImageFont.FreeTypeFont] = {}
 
     def _resolve_path(self) -> str:
@@ -335,6 +396,19 @@ class FontCache:
             except Exception:
                 pass
         return ImageFont.load_default()
+
+    def body(self, size: int = 16) -> ImageFont.FreeTypeFont:
+        """Native 16px pixel body font (ChillBitmap 16px) for crisp 1:1 schedule/task rows."""
+        if size in self._body_cache:
+            return self._body_cache[size]
+        if os.path.exists(DEFAULT_BODY_FONT_PATH):
+            try:
+                fnt = ImageFont.truetype(DEFAULT_BODY_FONT_PATH, size)
+                self._body_cache[size] = fnt
+                return fnt
+            except Exception:
+                pass
+        return self.get(size)
 
     def header_bold(self, size: int) -> ImageFont.FreeTypeFont:
         """Bold display font strictly for the DEC / WED month-weekday badges."""
@@ -420,15 +494,50 @@ def fill_dither(
             draw.point((x, y), fill=color)
 
 
+def draw_diag_hatch(
+    draw: ImageDraw.ImageDraw,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    *,
+    color=RED,
+    step: int = 6,
+    width: int = 1,
+    direction: int = 1,
+) -> None:
+    """Pixel-crisp 45-degree diagonal hatching clipped cleanly to [x1, y1, x2, y2]."""
+    if x2 <= x1 or y2 <= y1:
+        return
+    for y in range(y1, y2 + 1):
+        for x in range(x1, x2 + 1):
+            phase = (x + y) % step if direction > 0 else (x - y) % step
+            if phase < width:
+                draw.point((x, y), fill=color)
+
+
+def draw_dotted_hline(
+    draw: ImageDraw.ImageDraw, x1: int, x2: int, y: int, *, color=RED, step: int = 4
+) -> None:
+    for x in range(x1, x2 + 1, step):
+        draw.point((x, y), fill=color)
+
+
+def draw_dotted_vline(
+    draw: ImageDraw.ImageDraw, x: int, y1: int, y2: int, *, color=RED, step: int = 4
+) -> None:
+    for y in range(y1, y2 + 1, step):
+        draw.point((x, y), fill=color)
+
+
 def draw_anime_shadow(
     draw: ImageDraw.ImageDraw, x1: int, y1: int, x2: int, y2: int, dx: int = 5, dy: int = 5
 ):
-    """Crisp manga/anime cel-shaded hard black offset shadow with subtle 2px screentone fringe."""
-    core_dx, core_dy = max(2, dx - 1), max(2, dy - 1)
-    draw.rectangle([x2 + 1, y1 + core_dy, x2 + core_dx, y2 + core_dy], fill=BLACK)
-    draw.rectangle([x1 + core_dx, y2 + 1, x2 + core_dx, y2 + core_dy], fill=BLACK)
-    fill_dither(draw, x2 + core_dx + 1, y1 + dy + 1, x2 + dx + 1, y2 + dy + 1, step=2, color=BLACK)
-    fill_dither(draw, x1 + dx + 1, y2 + core_dy + 1, x2 + dx + 1, y2 + dy + 1, step=2, color=BLACK)
+    """Woodblock-style 45-deg diagonal hatched offset shadow with crisp 1px outer frame."""
+    draw_diag_hatch(draw, x1 + dx, y2 + 1, x2 + dx, y2 + dy, color=BLACK, step=4, width=1)
+    draw_diag_hatch(draw, x2 + 1, y1 + dy, x2 + dx, y2 + dy, color=BLACK, step=4, width=1)
+    draw.line([(x1 + dx, y2 + dy), (x2 + dx, y2 + dy)], fill=BLACK, width=1)
+    draw.line([(x2 + dx, y1 + dy), (x2 + dx, y2 + dy)], fill=BLACK, width=1)
 
 
 def draw_pixel_sprite(
@@ -503,76 +612,7 @@ def sprite_tasks(accent=RED, fg=BLACK, bg=WHITE):
     ]
 
 
-def sprite_weather(kind: str):
-    """Exact homage to personal_agent base.html 16x16 pixel weather sprites on clean WHITE bg."""
-    if kind == "sun":
-        return [
-            (2, 2, 11, 11, RED),
-            (5, 0, 5, 2, RED),
-            (5, 13, 5, 2, RED),
-            (0, 5, 2, 5, RED),
-            (13, 5, 2, 5, RED),
-            (5, 5, 1, 2, BLACK),
-            (9, 5, 1, 2, BLACK),
-            (5, 9, 5, 1, BLACK),
-        ]
-    if kind in ("rain", "sleet"):
-        return [
-            (10, 0, 6, 5, RED),
-            (11, 2, 1, 1, BLACK),
-            (14, 2, 1, 1, BLACK),
-            (1, 5, 9, 4, WHITE),
-            (2, 3, 7, 3, WHITE),
-            (2, 2, 7, 1, BLACK),
-            (1, 4, 1, 1, BLACK),
-            (9, 4, 1, 1, BLACK),
-            (0, 5, 1, 4, BLACK),
-            (10, 5, 1, 4, BLACK),
-            (1, 9, 9, 1, BLACK),
-            (2, 11, 2, 3, BLACK),
-            (6, 12, 2, 3, RED),
-            (10, 11, 2, 3, BLACK),
-        ]
-    if kind == "storm":
-        return [
-            (2, 3, 12, 5, BLACK),
-            (4, 1, 8, 3, BLACK),
-            (7, 8, 3, 3, RED),
-            (5, 11, 3, 4, RED),
-        ]
-    if kind == "snow":
-        return [
-            (2, 4, 12, 4, WHITE),
-            (4, 2, 8, 3, WHITE),
-            (4, 1, 8, 1, BLACK),
-            (2, 3, 2, 1, BLACK),
-            (12, 3, 2, 1, BLACK),
-            (1, 4, 1, 4, BLACK),
-            (14, 4, 1, 4, BLACK),
-            (2, 8, 12, 1, BLACK),
-            (3, 11, 2, 2, BLACK),
-            (7, 12, 2, 2, RED),
-            (11, 11, 2, 2, BLACK),
-        ]
-    if kind == "fog":
-        return [
-            (2, 3, 12, 2, BLACK),
-            (4, 7, 10, 2, RED),
-            (2, 11, 10, 2, BLACK),
-        ]
-    return [
-        (9, 1, 6, 6, RED),
-        (10, 3, 1, 1, BLACK),
-        (13, 3, 1, 1, BLACK),
-        (1, 6, 10, 5, WHITE),
-        (3, 4, 6, 3, WHITE),
-        (3, 3, 6, 1, BLACK),
-        (1, 5, 2, 1, BLACK),
-        (9, 5, 2, 1, BLACK),
-        (0, 6, 1, 5, BLACK),
-        (11, 6, 1, 5, BLACK),
-        (1, 11, 10, 1, BLACK),
-    ]
+WEATHER_ICON_SIZE = 26
 
 
 def zh_weather_desc(desc: str) -> str:
@@ -625,9 +665,14 @@ def draw_solid_plaque_bar(
     sprite=None,
     right_meta: str = "",
     f_meta=None,
+    striped: bool = True,
 ):
-    """Solid colored title bar with white black-framed plaques and mini black shadows."""
-    draw.rectangle([x1, y1, x2, y2], fill=bar_fill)
+    """Title bar with light diagonal stripe texture and white black-framed plaques."""
+    if striped:
+        draw.rectangle([x1, y1, x2, y2], fill=WHITE)
+        draw_diag_hatch(draw, x1, y1, x2, y2, color=bar_fill, step=5, width=1)
+    else:
+        draw.rectangle([x1, y1, x2, y2], fill=bar_fill)
     cy = (y1 + y2) // 2 + 1
     tw, _ = text_size(draw, text, fnt)
     icon_w = 20 if sprite else 0
@@ -1116,6 +1161,7 @@ def draw_outlined_block_digit(
     fill_col: tuple[int, int, int],
     outline_px: int = 3,
     shadow_px: int = 3,
+    inner_border: int | None = None,
 ):
     grid = BLOCK_DIGITS.get(digit, BLOCK_DIGITS["0"])
     rows, cols = len(grid), len(grid[0])
@@ -1138,6 +1184,40 @@ def draw_outlined_block_digit(
                 x2 = ox + (c + 1) * cell + outline_px - 1
                 y2 = oy + (r + 1) * cell + outline_px - 1
                 draw.rectangle([x1, y1, x2, y2], fill=BLACK)
+
+    if inner_border is not None:
+        visited = [[False] * cols for _ in range(rows)]
+        queue: list[tuple[int, int]] = []
+        for r in range(rows):
+            for c in range(cols):
+                if (r in (0, rows - 1) or c in (0, cols - 1)) and grid[r][c] == ".":
+                    visited[r][c] = True
+                    queue.append((r, c))
+        while queue:
+            rr, cc = queue.pop()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = rr + dr, cc + dc
+                if (
+                    0 <= nr < rows
+                    and 0 <= nc < cols
+                    and not visited[nr][nc]
+                    and grid[nr][nc] == "."
+                ):
+                    visited[nr][nc] = True
+                    queue.append((nr, nc))
+        for r in range(rows):
+            for c in range(cols):
+                if grid[r][c] == "." and not visited[r][c]:
+                    x1 = ox + c * cell
+                    y1 = oy + r * cell
+                    x2 = ox + (c + 1) * cell - 1
+                    y2 = oy + (r + 1) * cell - 1
+                    pad_l = inner_border if (c > 0 and grid[r][c - 1] == "#") else 0
+                    pad_r = inner_border if (c + 1 < cols and grid[r][c + 1] == "#") else 0
+                    pad_t = inner_border if (r > 0 and grid[r - 1][c] == "#") else 0
+                    pad_b = inner_border if (r + 1 < rows and grid[r + 1][c] == "#") else 0
+                    if x1 + pad_l <= x2 - pad_r and y1 + pad_t <= y2 - pad_b:
+                        draw.rectangle([x1 + pad_l, y1 + pad_t, x2 - pad_r, y2 - pad_b], fill=WHITE)
 
     for r in range(rows):
         for c in range(cols):
@@ -1225,18 +1305,35 @@ def draw_ukiyoe_date_scene(
             pts.append((wx, wy + dy))
         draw.line(pts, fill=col, width=1)
 
-    # 5. Chunky 8-bit pixel '02' floating crisply in open sky
-    cell = 9
-    gap = 12
-    total_w = 7 * cell * 2 + gap
-    start_x = round(lcx - total_w / 2) - 4
-    start_y = y1 + 20
+    # 5. Handcrafted 10x14 8-bit pixel numerals floating crisply in open sky
+    cell = 5
+    gap = 10
+    digit_cols = len(BLOCK_DIGITS["0"][0])
+    total_w = digit_cols * cell * 2 + gap
+    start_x = round(lcx - total_w / 2) - 2
+    start_y = y1 + 24
     day_str = f"{today.day:02d}"
     draw_outlined_block_digit(
-        draw, start_x, start_y, day_str[0], cell, WHITE, outline_px=3, shadow_px=3
+        draw,
+        start_x,
+        start_y,
+        day_str[0],
+        cell,
+        WHITE,
+        outline_px=2,
+        shadow_px=3,
+        inner_border=2,
     )
     draw_outlined_block_digit(
-        draw, start_x + 7 * cell + gap, start_y, day_str[1], cell, RED, outline_px=3, shadow_px=3
+        draw,
+        start_x + digit_cols * cell + gap,
+        start_y,
+        day_str[1],
+        cell,
+        RED,
+        outline_px=2,
+        shadow_px=3,
+        inner_border=2,
     )
 
     # 6. Centered framed Lunar date badge resting over the mountain base
@@ -1284,31 +1381,70 @@ def draw_simple_month_calendar(
     today: datetime.date,
     fonts: FontCache,
 ):
-    """Minimalist single-month calendar grid with bold day numerals and festival badges."""
-    draw_anime_shadow(draw, x1, y1, x2, y2, dx=5, dy=5)
+    """Editorial woodblock month calendar with striped header, dotted grid, and weekend hatch."""
+    draw_anime_shadow(draw, x1, y1, x2, y2, dx=6, dy=6)
     draw.rectangle([x1, y1, x2, y2], fill=WHITE, outline=RED, width=2)
 
     gx1, gx2 = x1 + 6, x2 - 6
     col_w = (gx2 - gx1) / 7.0
+    hdr_y1, hdr_y2 = y1 + 2, y1 + 28
+    hdr_cy = (hdr_y1 + hdr_y2) // 2 + 1
 
-    hdr_cy = y1 + 16
+    draw_diag_hatch(draw, x1 + 2, hdr_y1, x2 - 2, hdr_y2 - 1, color=RED, step=6, width=1)
     for c_idx, lbl in enumerate(["一", "二", "三", "四", "五", "六", "日"]):
         cx = gx1 + c_idx * col_w + col_w / 2.0
+        draw.rectangle([round(cx - 8), hdr_cy - 8, round(cx + 8), hdr_cy + 8], fill=WHITE)
         draw_text_center(draw, cx, hdr_cy, lbl, fonts.get(12), RED if c_idx >= 5 else BLACK)
-    draw.line([(gx1, y1 + 28), (gx2, y1 + 28)], fill=RED, width=1)
+    draw.line([(x1 + 2, hdr_y2), (x2 - 2, hdr_y2)], fill=RED, width=1)
 
     cal = calendar.Calendar(firstweekday=0)
     weeks = cal.monthdatescalendar(today.year, today.month)
-    gy1, gy2 = y1 + 32, y2 - 6
+    gy1, gy2 = y1 + 31, y2 - 5
     row_h = (gy2 - gy1) / float(len(weeks))
 
+    for r_idx in range(1, len(weeks)):
+        ry = round(gy1 + r_idx * row_h)
+        draw_dotted_hline(draw, gx1, gx2, ry, color=RED, step=4)
+    for c_idx in range(1, 7):
+        vx = round(gx1 + c_idx * col_w)
+        draw_dotted_vline(draw, vx, gy1, gy2, color=RED if c_idx == 5 else BLACK, step=5)
+
     for r_idx, week in enumerate(weeks):
-        cy = gy1 + r_idx * row_h + row_h / 2.0
+        cell_y1 = round(gy1 + r_idx * row_h)
+        cell_y2 = round(gy1 + (r_idx + 1) * row_h)
+        cy = (cell_y1 + cell_y2) / 2.0
         for c_idx, d in enumerate(week):
+            cell_x1 = round(gx1 + c_idx * col_w)
+            cell_x2 = round(gx1 + (c_idx + 1) * col_w)
+            cx = (cell_x1 + cell_x2) / 2.0
+
             if d.month != today.month:
+                draw_diag_hatch(
+                    draw,
+                    cell_x1 + 3,
+                    cell_y1 + 3,
+                    cell_x2 - 3,
+                    cell_y2 - 3,
+                    color=BLACK,
+                    step=6,
+                    width=1,
+                    direction=-1,
+                )
                 continue
-            cx = gx1 + c_idx * col_w + col_w / 2.0
+
             fest = festival_label(d)
+            if c_idx >= 5:
+                draw_diag_hatch(
+                    draw,
+                    cell_x1 + 2,
+                    cell_y1 + 2,
+                    cell_x2 - 2,
+                    cell_y2 - 2,
+                    color=RED,
+                    step=8,
+                    width=1,
+                )
+
             if d == today:
                 bx1, by1 = round(cx - 14), round(cy - 12)
                 bx2, by2 = round(cx + 14), round(cy + 12)
@@ -1319,7 +1455,21 @@ def draw_simple_month_calendar(
                     draw_text_center(draw, cx, cy + 7, fest, fonts.get(12), WHITE)
                 else:
                     draw_bold_text_center(draw, cx, cy, str(d.day), fonts.get(16), WHITE)
-            elif fest:
+                continue
+
+            if c_idx >= 5:
+                if fest:
+                    draw.rectangle(
+                        [round(cx - 12), round(cy - 12), round(cx + 12), round(cy + 12)],
+                        fill=WHITE,
+                    )
+                else:
+                    draw.rectangle(
+                        [round(cx - 10), round(cy - 8), round(cx + 10), round(cy + 8)],
+                        fill=WHITE,
+                    )
+
+            if fest:
                 num_col = RED if c_idx >= 5 else BLACK
                 draw_bold_text_center(draw, cx, cy - 6, str(d.day), fonts.get(14), num_col)
                 draw_text_center(draw, cx, cy + 7, fest, fonts.get(12), RED)
@@ -1348,6 +1498,8 @@ def render_c2_image(
     x1, y1, x2, y2 = 12, 10, EPD_WIDTH - 18, 44
     draw_anime_shadow(draw, x1, y1, x2, y2, dx=4, dy=4)
     draw.rectangle([x1, y1, x2, y2], fill=WHITE, outline=RED, width=2)
+    draw.line([(x1 + 4, y1 + 4), (x1 + 4, y2 - 4)], fill=RED, width=1)
+    draw.line([(x2 - 4, y1 + 4), (x2 - 4, y2 - 4)], fill=RED, width=1)
 
     cy = (y1 + y2) // 2 + 1
     draw_oriental_pearl_icon(draw, x1 + 19, cy - 1)
@@ -1356,7 +1508,9 @@ def render_c2_image(
     if weather and weather.get("temp") is not None:
         low = weather.get("low")
         high = weather.get("high")
-        desc = zh_weather_desc(str(weather.get("desc") or ""))
+        desc = zh_weather_desc(
+            display_condition(str(weather.get("desc") or ""), weather.get("cloud"))
+        )
         temp_str = f"{weather['temp']}°" + (f" {desc}" if desc else "")
         range_w = 0
         if low is not None or high is not None:
@@ -1364,7 +1518,7 @@ def render_c2_image(
             hw = text_size(draw, f"{high}°", fonts.get(12))[0] if high is not None else 0
             range_w = max(lw, hw) + 8
         temp_w = text_size(draw, temp_str, fonts.get(14))[0]
-        total_w = range_w + 16 + 6 + temp_w
+        total_w = range_w + WEATHER_ICON_SIZE + 6 + temp_w
         wx = round((x1 + x2) / 2 - total_w / 2)
 
         draw.line([(wx - 34, cy), (wx - 12, cy)], fill=RED, width=1)
@@ -1376,10 +1530,10 @@ def render_c2_image(
             if high is not None:
                 draw_text_right_vc(draw, wx + range_w - 8, cy + 7, f"{high}°", fonts.get(12), RED)
         icon_x = wx + range_w
-        draw_pixel_sprite(
-            draw, icon_x, cy - 8, sprite_weather(str(weather.get("icon") or "cloud")), scale=1
-        )
-        draw_text_vc(draw, icon_x + 22, cy, temp_str, fonts.get(14), BLACK)
+        kind = weather_icon(desc, weather.get("icon", "unknown"), weather.get("night", False))
+        with Image.open(ICON_DIR / f"{kind}.png") as icon:
+            img.paste(icon, (icon_x, cy - WEATHER_ICON_SIZE // 2))
+        draw_text_vc(draw, icon_x + WEATHER_ICON_SIZE + 6, cy, temp_str, fonts.get(14), BLACK)
 
     draw_light_battery(draw, fonts, x2 - 10, cy, bat_pct, bat_mv)
 
@@ -1441,6 +1595,10 @@ def render_c2_image(
 
     if shown_events:
         spine_x = tx1 + 16
+        max_time_w = max(
+            text_size(draw, str(ev.get("time") or "全天"), fonts.get(12))[0] for ev in shown_events
+        )
+        pw = max(54, min(92, max_time_w + 14))
         if len(shown_events) > 1:
             draw.line(
                 [(spine_x, y), (spine_x, y + (len(shown_events) - 1) * 34)], fill=RED, width=2
@@ -1460,7 +1618,6 @@ def render_c2_image(
                     [spine_x - 3, y - 3, spine_x + 3, y + 3], fill=WHITE, outline=RED, width=2
                 )
 
-            pw = 54
             bx = spine_x + 14
             if is_next:
                 draw.rectangle([bx + 2, y - 8, bx + pw + 2, y + 12], fill=BLACK)
@@ -1471,21 +1628,27 @@ def render_c2_image(
                 width=1 if is_next else 2,
             )
             draw_text_center(draw, bx + pw / 2, y, t_str, fonts.get(12), WHITE if is_next else RED)
+            f_body = fonts.body(16)
             loc_w = (text_size(draw, loc, fonts.get(12))[0] + 14) if loc else 0
             max_w = (tx2 - 10 - loc_w) - (bx + pw + 12)
+            draw.fontmode = "1"
             draw_text_vc(
                 draw,
                 bx + pw + 12,
                 y,
-                truncate_text(draw, title, fonts.get(16), max_w),
-                fonts.get(16),
+                truncate_text(draw, title, f_body, max_w),
+                f_body,
                 BLACK,
             )
             if loc:
                 draw_text_right_vc(draw, tx2 - 10, y, loc, fonts.get(12), RED if is_next else BLACK)
+            draw.fontmode = "L"
+            draw_dotted_hline(draw, tx1 + 30, tx2 - 10, y + 16, color=RED, step=6)
             y += 34
     else:
-        draw_text_vc(draw, tx1 + 14, y, "今日暂无日历日程  ·  自由支配时间", fonts.get(14), BLACK)
+        draw.fontmode = "1"
+        draw_text_vc(draw, tx1 + 14, y, "今日暂无日历日程  ·  自由支配时间", fonts.body(16), BLACK)
+        draw.fontmode = "L"
         y += 34
 
     y += 10
@@ -1495,13 +1658,25 @@ def render_c2_image(
     y += 28
 
     if tasks:
+        f_badge = fonts.get(12)
+        task_badges: list[str] = []
         for t in tasks:
+            if "badge" in t:
+                task_badges.append(str(t.get("badge") or ""))
+            else:
+                mins = int(t.get("minutes") or 0)
+                task_badges.append(f"{mins}m" if mins > 0 else "")
+        non_empty_badges = [b for b in task_badges if b]
+        max_badge_w = (
+            max(text_size(draw, b, f_badge)[0] for b in non_empty_badges) if non_empty_badges else 0
+        )
+        shared_dur_w = max(46, min(96, max_badge_w + 14)) if non_empty_badges else 0
+
+        for t, dur in zip(tasks, task_badges, strict=True):
             if y > ty2 - 18:
                 break
             done = bool(t.get("done"))
             title = str(t.get("title") or "")
-            mins = int(t.get("minutes") or 0)
-            dur = f"{mins}m" if mins > 0 else ""
             urgent = bool(t.get("urgent"))
 
             cb_col = RED if (urgent or done) else BLACK
@@ -1513,31 +1688,56 @@ def render_c2_image(
                     [(x_cb + 3, y), (x_cb + 6, y + 4), (x_cb + 12, y - 3)], fill=WHITE, width=2
                 )
 
-            dur_w = 46 if dur else 0
+            dur_w = shared_dur_w if dur else 0
             if dur:
-                col_d = RED if (urgent and not done) else BLACK
+                if done:
+                    badge_fill, badge_border, badge_fg = BLACK, BLACK, WHITE
+                elif urgent:
+                    badge_fill, badge_border, badge_fg = WHITE, RED, RED
+                else:
+                    badge_fill, badge_border, badge_fg = WHITE, BLACK, BLACK
                 draw.rectangle(
-                    [tx2 - 10 - dur_w, y - 10, tx2 - 10, y + 10], fill=WHITE, outline=col_d, width=1
+                    [tx2 - 10 - dur_w, y - 10, tx2 - 10, y + 10],
+                    fill=badge_fill,
+                    outline=badge_border,
+                    width=1,
                 )
-                draw_text_center(draw, tx2 - 10 - dur_w / 2, y, dur, fonts.get(12), col_d)
+                draw_text_center(draw, tx2 - 10 - dur_w / 2, y, dur, f_badge, badge_fg)
 
+            f_body = fonts.body(16)
             max_w = (tx2 - 10 - (dur_w + 10 if dur else 0)) - (tx1 + 36)
-            s = truncate_text(draw, title, fonts.get(16), max_w)
-            draw_text_vc(draw, tx1 + 36, y, s, fonts.get(16), BLACK)
+            s = truncate_text(draw, title, f_body, max_w)
+            draw.fontmode = "1"
+            draw_text_vc(draw, tx1 + 36, y, s, f_body, BLACK)
+            draw.fontmode = "L"
             if done and s:
-                tw_a, _ = text_size(draw, s, fonts.get(16))
+                tw_a, _ = text_size(draw, s, f_body)
                 draw.line([(tx1 + 36, y), (tx1 + 36 + tw_a, y)], fill=RED, width=1)
             for dx in range(tx1 + 36, tx2 - 10, 6):
                 draw.point((dx, y + 14), fill=RED)
             y += 34
     else:
-        draw_text_vc(draw, tx1 + 14, y, "暂无今日待办", fonts.get(14), BLACK)
+        draw.fontmode = "1"
+        draw_text_vc(draw, tx1 + 14, y, "暂无今日待办", fonts.body(16), BLACK)
+        draw.fontmode = "L"
         y += 34
 
     if y < ty2 - 64:
         whisper = draw_daily_vignette(draw, tx2, ty2, today)
-        if not events and not tasks:
-            draw_text_vc(draw, tx1 + 14, ty2 - 18, whisper, fonts.get(12), RED)
+        if whisper:
+            wx1 = tx1 + 14
+            max_ww = (tx2 - 135) - wx1
+            f_wh = fonts.get(12)
+            shown_wh = truncate_text(draw, whisper, f_wh, max_ww)
+            ww, _ = text_size(draw, shown_wh, f_wh)
+            text_cy = ty2 - 22
+            line_y = ty2 - 11
+            wx2 = wx1 + ww + 6
+            draw_text_vc(draw, wx1, text_cy, shown_wh, f_wh, RED)
+            draw.line([(wx1, line_y), (wx2, line_y)], fill=RED, width=1)
+            draw_diag_hatch(
+                draw, wx1 + 3, line_y + 1, wx2 + 3, line_y + 5, color=BLACK, step=4, width=1
+            )
 
     return img
 

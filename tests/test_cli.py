@@ -15,7 +15,7 @@ def test_lan_host_is_refused_without_explicit_permission():
     with pytest.raises(PermissionError):
         _guard_host("0.0.0.0", allow_lan=False, cli_allow=False)
     with pytest.raises(PermissionError):
-        _guard_host("10.19.127.218", allow_lan=False, cli_allow=False)
+        _guard_host("192.0.2.10", allow_lan=False, cli_allow=False)
 
 
 def test_lan_host_needs_env_or_cli_switch():

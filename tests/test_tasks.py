@@ -11,6 +11,7 @@ from your_assistant.tasks import (
     remaining_seconds,
     replace_titles,
     start,
+    start_overtime,
     stop,
     toggle,
     write_tasks,
@@ -92,3 +93,23 @@ def test_started_timer_is_visible_after_reload(tmp_path):
     task = again.tasks[0]
     assert task.started_at == NOW
     assert remaining_seconds(task, NOW + timedelta(minutes=10)) == 15 * 60
+
+
+def test_toggle_done_settles_running_countdown_and_overtime():
+    # Countdown running: 10 minutes elapsed before clicking done
+    countdown = Task(title="倒计时任务", minutes=25)
+    start(countdown, NOW)
+    toggle(countdown, NOW + timedelta(minutes=10))
+    assert countdown.done is True
+    assert countdown.started_at is None
+    assert countdown.counting_up is False
+    assert countdown.spent == 10 * 60
+
+    # Overtime running: already 60m spent, plus 15m overtime before clicking done
+    overtime = Task(title="正计时任务", minutes=60, spent=3600)
+    start_overtime(overtime, NOW)
+    toggle(overtime, NOW + timedelta(minutes=15))
+    assert overtime.done is True
+    assert overtime.started_at is None
+    assert overtime.counting_up is False
+    assert overtime.spent == 75 * 60

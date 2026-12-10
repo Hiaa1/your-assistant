@@ -62,7 +62,7 @@ def write_pi(path: Path, day: date, *, cwd: str = "/home/hia/proj/demo") -> None
     )
 
 
-def write_codex(path: Path, day: date, *, cwd: str = "/home/hia/paper_2404") -> None:
+def write_codex(path: Path, day: date, *, cwd: str = "/home/dev/demo_project") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     events = [
         {
@@ -76,7 +76,7 @@ def write_codex(path: Path, day: date, *, cwd: str = "/home/hia/paper_2404") -> 
             "payload": {
                 "type": "message",
                 "role": "user",
-                "content": [{"type": "input_text", "text": "在 2404 上跑一遍实验"}],
+                "content": [{"type": "input_text", "text": "在 remote-host 上跑一遍实验"}],
             },
         },
         {
@@ -86,7 +86,7 @@ def write_codex(path: Path, day: date, *, cwd: str = "/home/hia/paper_2404") -> 
                 "type": "message",
                 "role": "assistant",
                 "content": [
-                    {"type": "output_text", "text": "已在 2404 上启动，日志在 /tmp/run.log"}
+                    {"type": "output_text", "text": "已在 remote-host 上启动，日志在 /tmp/run.log"}
                 ],
             },
         },
@@ -175,7 +175,7 @@ def test_parse_pi_and_codex_sessions(logs, settings):
     pi = parse_pi_session(pi_file)
     codex = parse_codex_session(codex_file)
     assert pi and pi.project == "demo" and pi.tools["edit"] == 1
-    assert codex and codex.project == "paper_2404" and codex.tools["exec"] == 1
+    assert codex and codex.project == "demo_project" and codex.tools["exec"] == 1
     assert len(pi.user_turns) == 2
 
 
@@ -191,7 +191,7 @@ def test_digest_detects_corrections_and_writes_files(logs, settings):
     digest = run_digest(settings, logs, use_llm=False)
     assert len(digest.sessions) == 2
     assert not digest.used_llm
-    assert "paper_2404" in digest.markdown
+    assert "demo_project" in digest.markdown
     assert "报名截止时间" in digest.markdown
 
     detected = corrections(digest.sessions)
@@ -341,10 +341,10 @@ def test_remote_sessions_are_parsed_from_ssh_tar(logs, settings, tmp_path):
         stderr = b""
 
     sessions, error = fetch_remote_sessions(
-        "2404", tmp_path / "remote", runner=lambda *a, **k: Result()
+        "remote-host", tmp_path / "remote", runner=lambda *a, **k: Result()
     )
     assert error == ""
-    assert sessions and sessions[0].host == "2404"
+    assert sessions and sessions[0].host == "remote-host"
     assert sessions[0].project == "remote-project"
 
 
@@ -352,19 +352,19 @@ def test_remote_failure_becomes_warning(logs, settings, monkeypatch, tmp_path):
     class Result:
         returncode = 255
         stdout = b""
-        stderr = b"ssh: connect to host 2404 port 22: Connection timed out"
+        stderr = b"ssh: connect to host remote-host port 22: Connection timed out"
 
-    monkeypatch.setenv("ASSISTANT_REMOTE_AGENT_HOSTS", "2404")
+    monkeypatch.setenv("ASSISTANT_REMOTE_AGENT_HOSTS", "remote-host")
     from your_assistant.config import load_settings
 
     settings = load_settings(env_file=Path("/nonexistent/.env"))
     monkeypatch.setattr(
         "your_assistant.review.fetch_remote_sessions",
-        lambda host, destination: ([], "2404: 连接超时"),
+        lambda host, destination: ([], "remote-host: 连接超时"),
     )
     digest = run_digest(settings, logs, use_llm=False)
-    assert any("2404" in warning for warning in digest.warnings)
-    assert "2404" in digest.markdown
+    assert any("remote-host" in warning for warning in digest.warnings)
+    assert "remote-host" in digest.markdown
 
 
 def write_agy(
@@ -623,12 +623,12 @@ def test_remote_sessions_include_agy_from_ssh_tar(settings, tmp_path):
         stderr = b""
 
     sessions, error = fetch_remote_sessions(
-        "2404", tmp_path / "remote", runner=lambda *a, **k: Result()
+        "remote-host", tmp_path / "remote", runner=lambda *a, **k: Result()
     )
     assert error == ""
     assert len(sessions) == 1
     assert sessions[0].source == "agy"
-    assert sessions[0].host == "2404"
+    assert sessions[0].host == "remote-host"
     assert sessions[0].project == "remote-agy-proj"
 
 
@@ -650,12 +650,12 @@ def test_digest_includes_traffic_section_when_sources_present(logs, settings, mo
         "INSERT OR REPLACE INTO traffic_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (today.isoformat(), 1, "agy", "aicode.googleapis.com", "🇺🇸 美国 03", "AI", 1024, 4096),
-            (today.isoformat(), 0, "RustDesk", "10.19.127.218", "DIRECT", "DIRECT", 500, 1500),
+            (today.isoformat(), 0, "RustDesk", "192.0.2.10", "DIRECT", "DIRECT", 500, 1500),
         ],
     )
     conn.commit()
     conn.close()
-    monkeypatch.setenv("ASSISTANT_REMOTE_TRAFFIC_HOSTS", "24.04")
+    monkeypatch.setenv("ASSISTANT_REMOTE_TRAFFIC_HOSTS", "gpu-server")
     settings = load_settings(env_file=Path("/nonexistent/.env"))
 
     remote_payload = {
@@ -683,6 +683,6 @@ def test_digest_includes_traffic_section_when_sources_present(logs, settings, mo
     assert digest.traffic is not None
     assert "## 代理流量" in digest.markdown
     assert "本机" in digest.markdown
-    assert "24.04" in digest.markdown
+    assert "gpu-server" in digest.markdown
     assert "releases.openai.com" in digest.markdown
     assert "已剔除直连/拦截" in digest.markdown

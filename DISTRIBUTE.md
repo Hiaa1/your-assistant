@@ -6,11 +6,11 @@
 
 | 类型 | 路径 | 说明 |
 | --- | --- | --- |
-| 代码 | `src/`、`tests/`、`pyproject.toml`、`uv.lock`、`.github/` | 软件本体，可直接分发 |
+| 代码 | `src/`、`macos/`、`scripts/`、`tests/`、`pyproject.toml`、`uv.lock`、`.github/` | 软件本体与 macOS 原生客户端，可直接分发 |
 | 模板 | `.env.example`、`rules/` | 配置和规则模板，可进 Git |
-| 素材 | `src/your_assistant/static/emoji/`、`icon.svg` | 像素图标与前端资源 |
-| 文档 | `README.md`、`HANDOVER.md`、`DISTRIBUTE.md` | 使用与交接说明 |
-| **个人内容** | `.env`、`data/`、`vault/`、`memory/` | 邮箱密码、数据库、笔记、复盘、纠错案例，**不进 Git** |
+| 素材 | `src/your_assistant/static/`（像素图标、天气、点阵字体） | 前端与桌面端静态资源 |
+| 文档 | `README.md`、`DISTRIBUTE.md`、`docs/EINK_GUIDE.md` | 使用、分发与墨水屏接入说明 |
+| **个人内容** | `.env`、`data/`、`vault/`、`memory/`、`dist/` | 邮箱密码、数据库、笔记、复盘、本机构建产物，**不进 Git** |
 
 判断标准：换一个人、换一台机器，这东西还有意义 → 代码/模板；只对你有意义 → 个人内容。
 
@@ -42,6 +42,16 @@ uv run your-assistant serve          # 默认 http://127.0.0.1:8000
 如果你也有同款 7.5 寸 BLOZI 三色墨水屏，配套硬件固件与 BLE 写入驱动在独立仓库 [Hiaa1/screen_play](https://github.com/Hiaa1/screen_play)。  
 克隆配置、多块同款屏按硬件 MAC 区分、以及 `09:00–23:00` 自动整点推送的完整教程见 [docs/EINK_GUIDE.md](docs/EINK_GUIDE.md)。
 
+### 构建可分发的 macOS 安装包（不含本机路径）
+
+```bash
+# 本机自用（会记录当前仓库路径，双击即连本机后端）
+./scripts/build_macos_app.sh
+
+# 对外分发（不写入本机绝对路径，生成 dist/YourAssistant-v<version>-macos-<arch>.dmg 与 .sha256）
+./scripts/build_macos_app.sh --release
+```
+
 ### 个人数据默认在哪
 
 都在项目目录里，且已被 `.gitignore` 排除：
@@ -69,7 +79,7 @@ ASSISTANT_MAIL_RULES_FILE=~/your-assistant-data/rules/mail_rules.yaml
 2. 本地加 remote 并推：
 
 ```bash
-cd /path/to/personal_agent
+cd /path/to/your-assistant
 git remote add origin git@github.com:<你的账号>/<仓库名>.git
 git push -u origin main
 ```

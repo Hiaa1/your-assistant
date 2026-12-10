@@ -11,3 +11,8 @@ __pycache__/
 data/
 vault/
 memory/
+dist/
+macos/.build/
+HANDOVER.md
+PLAN.md
+docs/实验要求.md

@@ -122,8 +122,8 @@ class Settings:
 
     eink_enabled: bool = False
     eink_hours: str = "9-23"
-    eink_python: Path = Path("~/fffile/robotics/screen_play/.venv/bin/python").expanduser()
-    eink_driver_dir: Path = Path("~/fffile/robotics/screen_play/host").expanduser()
+    eink_python: Path = Path("~/screen_play/.venv/bin/python").expanduser()
+    eink_driver_dir: Path = Path("~/screen_play/host").expanduser()
     eink_script: Path = PROJECT_ROOT / "scripts" / "render_eink_c2.py"
     eink_font: Path | None = None
     eink_address: str = ""
@@ -267,11 +267,9 @@ def load_settings(env_file: Path | None = None) -> Settings:
         eink_enabled=_bool("ASSISTANT_EINK_ENABLED", False),
         eink_hours=_env("ASSISTANT_EINK_HOURS", "9-23") or "9-23",
         eink_python=Path(
-            _env("ASSISTANT_EINK_PYTHON", "~/fffile/robotics/screen_play/.venv/bin/python")
+            _env("ASSISTANT_EINK_PYTHON", "~/screen_play/.venv/bin/python")
         ).expanduser(),
-        eink_driver_dir=Path(
-            _env("ASSISTANT_EINK_DRIVER_DIR", "~/fffile/robotics/screen_play/host")
-        ).expanduser(),
+        eink_driver_dir=Path(_env("ASSISTANT_EINK_DRIVER_DIR", "~/screen_play/host")).expanduser(),
         eink_script=_path("ASSISTANT_EINK_SCRIPT", "./scripts/render_eink_c2.py"),
         eink_font=(
             Path(_env("ASSISTANT_EINK_FONT")).expanduser() if _env("ASSISTANT_EINK_FONT") else None

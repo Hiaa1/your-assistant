@@ -45,7 +45,7 @@ a:hover { color: var(--blue); }
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
-  max-width: 760px;
+  max-width: 1060px;
   margin: 10px auto 0;
   padding: 5px 9px;
   color: #fff;
@@ -173,7 +173,7 @@ a:hover { color: var(--blue); }
   text-decoration: underline;
 }
 
-main { max-width: 760px; margin: 0 auto; padding: 8px 0 20px; }
+main { max-width: 1060px; margin: 0 auto; padding: 8px 12px 20px; }
 
 /* ---- 页面标题 ---- */
 .page-head {
@@ -280,14 +280,15 @@ main { max-width: 760px; margin: 0 auto; padding: 8px 0 20px; }
 /* ---- 首页卡片板（可拖动排序） ---- */
 .dashboard {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-flow: dense;
   gap: 12px;
   margin: 6px 0 16px;
   align-items: start;
 }
-.dashboard > * { margin: 0; }
-.task-panel { grid-column: 1 / -1; }
+.dashboard > * { margin: 0; min-width: 0; }
+.task-panel,
+.calendar-panel { grid-column: span 1; align-self: stretch; }
 .widget { grid-column: span 1; }
 .dragging { opacity: .55; outline: 2px dashed #5b21b6; outline-offset: 2px; }
 .panel-head, .widget-label { cursor: grab; }
@@ -829,6 +830,298 @@ input:focus, select:focus, textarea:focus { outline: 1px dotted #000; outline-of
 .task-edit-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .task-add { background: var(--window); }
 
+/* ---- 今日日程：Mac 一周条 + 精简日程流 + 底部自然语言输入 ---- */
+.calendar-panel {
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+}
+.panel-link-btn {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0 2px;
+  min-height: 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .92);
+  text-decoration: underline;
+}
+.panel-link-btn:hover { background: none; color: #fff; }
+.panel-link-btn:active { padding: 0 2px; }
+
+/* 顶部 Mac 一周 7 天横条 */
+.cal-week {
+  display: grid;
+  grid-template-columns: 20px 1fr 20px;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 2px 6px;
+  border-bottom: 1px solid var(--mid);
+}
+.cal-week-nav {
+  width: 20px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--muted);
+}
+.cal-week-nav:hover { background: rgba(0, 0, 0, .06); color: var(--text); }
+.cal-week-nav:active { padding: 0; }
+.cal-week-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.cal-day-pill {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-height: 0;
+  padding: 3px 0 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  color: var(--text);
+}
+.cal-day-pill:hover { background: rgba(255, 255, 255, .55); }
+.cal-day-pill:active { padding: 3px 0 6px; border-color: transparent; box-shadow: none; }
+.cal-pill-wd { font-size: 10px; line-height: 1.1; color: var(--faint); }
+.cal-pill-num { font-size: 13px; line-height: 1.25; }
+.cal-pill-dot {
+  position: absolute;
+  bottom: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: transparent;
+}
+.cal-day-pill.has-events .cal-pill-dot { background: var(--purple); }
+.cal-day-pill.is-today .cal-pill-num { color: #dc2626; font-weight: 700; }
+.cal-day-pill.is-selected {
+  background: var(--purple);
+  border-color: var(--purple);
+  color: #fff;
+}
+.cal-day-pill.is-selected .cal-pill-wd { color: rgba(255, 255, 255, .82); }
+.cal-day-pill.is-selected .cal-pill-num { color: #fff; font-weight: 700; }
+.cal-day-pill.is-selected.is-today {
+  background: #dc2626;
+  border-color: #dc2626;
+}
+.cal-day-pill.is-selected.has-events .cal-pill-dot { background: #fff; }
+
+/* 按需展开的迷你月历（默认隐藏） */
+.cal-month-pop {
+  margin: 6px 0 2px;
+  padding: 8px;
+  background: #fff;
+  border: 2px solid;
+  border-color: var(--dark) var(--light) var(--light) var(--dark);
+}
+.cal-month-pop[hidden] { display: none; }
+.cal-month-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.cal-month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  text-align: center;
+}
+.cal-m-wd { font-size: 10px; color: var(--faint); padding-bottom: 2px; }
+.cal-m-day {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  font-size: 11px;
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+.cal-m-day:hover { background: #ececec; }
+.cal-m-day:active { padding: 0; border-color: transparent; box-shadow: none; }
+.cal-m-day.is-out { color: #a1a1aa; }
+.cal-m-day.is-today { color: #dc2626; font-weight: 700; border-color: #dc2626; }
+.cal-m-day.is-selected { background: var(--purple); border-color: var(--purple); color: #fff; }
+.cal-m-day.is-selected.is-today { background: #dc2626; border-color: #dc2626; }
+.cal-m-dot {
+  position: absolute;
+  bottom: 1px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--purple);
+}
+.cal-m-day.is-selected .cal-m-dot { background: #fff; }
+
+/* 中间纯日程流（只显示实际日程） */
+.cal-agenda {
+  flex: 1;
+  padding: 6px 0;
+}
+.cal-allday-list,
+.cal-timed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.cal-allday-list {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.cal-allday-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  font-size: 13px;
+  border-left: 3px solid var(--cal-accent, var(--purple));
+  background: var(--cal-bg, #ede9fe);
+  color: var(--cal-fg, #3b0764);
+}
+.cal-allday-title { min-width: 0; overflow-wrap: anywhere; }
+.cal-allday-tag { font-size: 11px; opacity: .72; flex: none; }
+
+.cal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border-top: 1px solid rgba(128, 128, 128, .35);
+  font-size: 13px;
+}
+.cal-row:first-child { border-top: 0; }
+.cal-row.is-highlight { background: rgba(91, 33, 182, .08); }
+.cal-row.cal-past { opacity: .58; }
+.cal-row-time {
+  flex: none;
+  width: 78px;
+  font: 12px/1.2 ui-monospace, Menlo, monospace;
+  color: var(--muted);
+}
+.cal-row-bar {
+  flex: none;
+  width: 3px;
+  height: 16px;
+  background: var(--cal-accent, var(--purple));
+}
+.cal-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.cal-row-title { color: var(--text); overflow-wrap: anywhere; }
+.cal-loc { font-size: 12px; color: var(--faint); }
+.cal-empty { padding: 14px 2px; font-size: 13px; }
+
+.cal-color-blue { --cal-accent: #2563eb; --cal-bg: #dbeafe; --cal-fg: #1e3a8a; }
+.cal-color-green { --cal-accent: #059669; --cal-bg: #d1fae5; --cal-fg: #064e3b; }
+.cal-color-purple { --cal-accent: #7c3aed; --cal-bg: #ede9fe; --cal-fg: #3b0764; }
+.cal-color-amber { --cal-accent: #d97706; --cal-bg: #fef3c7; --cal-fg: #78350f; }
+.cal-color-rose { --cal-accent: #e11d48; --cal-bg: #ffe4e6; --cal-fg: #881337; }
+
+.cal-badge {
+  flex: none;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 15px;
+  border: 1px solid rgba(0, 0, 0, .45);
+  background: #fff;
+  color: #111;
+}
+.cal-badge-live { background: #bbf7d0; color: #065f46; }
+.cal-badge-next { background: #fed7aa; color: #9a3412; }
+.cal-badge-past { background: #e5e5e5; color: #6b7280; }
+
+/* 底部极简自然语言输入 + 一行确认条 */
+.cal-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--mid);
+}
+.cal-add-form { display: flex; gap: 6px; }
+.cal-input { flex: 1; min-width: 0; font-size: 13px; }
+.cal-submit { flex: none; width: 32px; padding: 0; font-size: 16px; line-height: 1; }
+
+.cal-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 5px 8px;
+  background: #fffdf7;
+  border: 1px solid var(--purple);
+  font-size: 12px;
+}
+.cal-preview.is-delete { background: #fff5f5; border-color: #b91c1c; }
+.cal-preview.is-update { background: #f5f3ff; border-color: var(--purple); }
+.cal-preview[hidden] { display: none; }
+.cal-preview-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.cal-pv-kind {
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 15px;
+  border: 1px solid rgba(0, 0, 0, .4);
+  background: #d1fae5;
+  color: #065f46;
+}
+.cal-preview.is-update .cal-pv-kind { background: #ede9fe; color: #4c1d95; }
+.cal-preview.is-delete .cal-pv-kind { background: #fee2e2; color: #991b1b; }
+.cal-pv-old { color: var(--faint); text-decoration: line-through; font-size: 11px; }
+.cal-pv-date { color: #9a3412; font-size: 12px; }
+.cal-pv-time { color: var(--purple); font: 12px/1 ui-monospace, Menlo, monospace; }
+.cal-pv-title { color: var(--text); font-weight: 600; }
+.cal-pv-loc { color: var(--faint); }
+.cal-preview-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.cal-confirm-btn { background: #c9f7dd; color: #065f46; min-height: 22px; padding: 0 8px; font-size: 12px; }
+.cal-confirm-btn:hover { background: #a7f3d0; }
+.cal-preview.is-update .cal-confirm-btn { background: #dcd7ff; color: #3b0764; }
+.cal-preview.is-delete .cal-confirm-btn { background: #ffd7d7; color: #8b0000; }
+.cal-cancel-btn { min-height: 22px; width: 22px; padding: 0; font-size: 13px; line-height: 1; }
+
+.cal-feedback { margin: 4px 0 0; font-size: 12px; }
+.cal-feedback:empty { display: none; }
+.cal-feedback.is-ok { color: var(--green); }
+.cal-feedback.is-err { color: var(--red); }
+.cal-error {
+  margin: 6px 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: #8b0000;
+  background: #ffe0e0;
+  border: 1px solid #8b0000;
+}
+
 /* ---- 今日总结 ---- */
 .review, .review-full { font-size: 13px; color: #111; }
 .review { max-height: 52vh; overflow: auto; padding-right: 4px; }
@@ -931,7 +1224,7 @@ textarea { width: 100%; min-height: 280px; resize: vertical; font: 13px/1.6 ui-m
 
 /* ---- 页脚 ---- */
 .foot {
-  max-width: 760px;
+  max-width: 1060px;
   margin: 4px auto 0;
   padding: 8px 4px;
   font-size: 11px;
@@ -941,6 +1234,10 @@ textarea { width: 100%; min-height: 280px; resize: vertical; font: 13px/1.6 ui-m
   justify-content: center;
 }
 .foot a { color: #d7fffb; text-decoration: underline; }
+
+@media (max-width: 720px) {
+  .dashboard { grid-template-columns: 1fr; gap: 10px; }
+}
 
 @media (max-width: 560px) {
   main { padding: 4px 10px 16px; }
@@ -955,6 +1252,7 @@ textarea { width: 100%; min-height: 280px; resize: vertical; font: 13px/1.6 ui-m
   .widget { min-height: 200px; }
   .panel { padding: 10px; }
   .panel-head { margin: -10px -10px 8px; }
+  .cal-row-time { width: 68px; }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .weather { gap: 6px; }
   .mail-row { align-items: flex-start; }

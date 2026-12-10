@@ -10,7 +10,10 @@ from typing import Any
 
 import httpx
 
-CITY = "Shanghai"
+from .weather_icons import display_condition, is_shanghai_night, weather_icon
+
+CITY = "31.204,121.591"  # 上海市浦东新区张江镇
+LOCATION_LABEL = "上海浦东 · 张江镇"
 URL = f"https://wttr.in/{CITY}?format=j1&lang=zh"
 TTL = 600
 
@@ -66,6 +69,7 @@ _LABELS = {
     227: "阵雪",
     230: "暴风雪",
 }
+
 
 _ICONS = {
     113: "sun",
@@ -123,14 +127,22 @@ def fetch_weather(timeout: float = 8.0) -> dict[str, Any] | None:
         desc = _LABELS.get(code, "")
         if not desc:
             desc = str((current.get("weatherDesc") or [{}])[0].get("value") or "")
+        desc = display_condition(desc, current.get("cloudcover"))
         astronomy = (today.get("astronomy") or [{}])[0]
         data = {
+            "location": LOCATION_LABEL,
             "temp": int(current["temp_C"]),
             "feels": int(current.get("FeelsLikeC") or current["temp_C"]),
             "high": int(today["maxtempC"]),
             "low": int(today["mintempC"]),
             "desc": desc,
-            "icon": _ICONS.get(code, "cloud"),
+            "icon": _ICONS.get(code, {"晴": "sun", "多云": "sun-cloud"}.get(desc, "cloud")),
+            "eink_icon": weather_icon(
+                desc,
+                night=is_shanghai_night(
+                    astronomy.get("sunrise") or "", astronomy.get("sunset") or ""
+                ),
+            ),
             "humidity": int(current.get("humidity") or 0),
             "wind": (
                 f"{current.get('windspeedKmph') or 0} km/h {current.get('winddir16Point') or ''}"
